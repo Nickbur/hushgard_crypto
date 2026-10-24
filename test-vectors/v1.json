@@ -1,0 +1,77 @@
+{
+    "protocol": "Hushgard Crypto v1 — see PROTOCOL.md",
+    "encoding": "base64 = RFC 4648 standard alphabet with padding; hex = lowercase",
+    "identities": {
+        "alice": {
+            "x25519Pub": "GsyrVAtRuZcH1LjFVGlmbo8yOAffIboBT/4l8b3U/2s=",
+            "x25519Priv": "1U1REZsyi+08QXr1W+GOfWnlVoQOPQOivDIK/Ay1o4Q=",
+            "ed25519Pub": "lAH2d88eIvmLQ8IyKDWAgpyOnPX6lWKZTOqHh5iUbDk=",
+            "ed25519Priv": "7P4m/STwpqG1HHral90JRHCXetsv3WoVpqizuVSj5dKUAfZ3zx4i+YtDwjIoNYCCnI6c9fqVYplM6oeHmJRsOQ==",
+            "publicKeyId": "85d67bf89d6b3b698cac60c2e089deead0b78f0b7957dd09dd0860ad78c4426e"
+        },
+        "bob": {
+            "x25519Pub": "o+w+f8PKq+SLxD849bH5GsSoqy0LjCOvQd+9X26DcR0=",
+            "x25519Priv": "9tpTkQ44D1IyjZRkQdysNDsxKzWvGnc0zDzLO4eRkJQ=",
+            "ed25519Pub": "QG4538lRH/9xXeM/nUwDh+htsepeMcZLZLxWE8A/pwI=",
+            "ed25519Priv": "NDI+CD2vfMMWxd180arzHrai4uaJ55hM2w8FbvjW8vVAbjnfyVEf/3Fd4z+dTAOH6G2x6l4xxktkvFYTwD+nAg==",
+            "publicKeyId": "6fc890771053f3a01c84945f370d091858237517cd17d1fd795655ebe3045ef0"
+        }
+    },
+    "publicKeyId": {
+        "x25519Pub": "GsyrVAtRuZcH1LjFVGlmbo8yOAffIboBT/4l8b3U/2s=",
+        "publicKeyId": "85d67bf89d6b3b698cac60c2e089deead0b78f0b7957dd09dd0860ad78c4426e"
+    },
+    "roomKey": "kDa2MT6MtqkHjgFTJ9fkzrrWpytaLKSoLHwbT9INBuE=",
+    "sealedRoomKey": {
+        "recipient": "alice",
+        "sealed": "3B9MNZ++sCMjpmRUTOypDApUuxvvoEXf+IHvinmQI3WO3Vh0Xf+8XD+cpGpOCpFAgYK62VOKj70DXp87QBmfJw6I1QPueHelcvpA2m5omio=",
+        "roomKey": "kDa2MT6MtqkHjgFTJ9fkzrrWpytaLKSoLHwbT9INBuE="
+    },
+    "message": {
+        "roomKey": "kDa2MT6MtqkHjgFTJ9fkzrrWpytaLKSoLHwbT9INBuE=",
+        "envelope": "{\"v\":1,\"n\":\"huuIdMwxRZ8TAGwcLiM6G4D1LDK70LFL\",\"c\":\"KCuD5Hk8ph6Lm9hR4JC4BNlGyT77NgYGolk7vd9MLS3jN0J4rO4wG2qQ92kuHpHk90AGgYBK5ZmVd+Gmpzdyt3XKyiLARKLq9nhTpFWI/NrBhQttyBdrJMJeQzniQerQ0JzUy1O9lbPCSW67DB4bx5z9fWDpD7qy79KM24UcoVYftg1fOGOxRzmMs1VgI+Y=\"}",
+        "payload": {
+            "type": "text",
+            "text": "Hello from Hushgard",
+            "at": "2026-10-24T12:00:00Z",
+            "_p": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+    },
+    "attachment": {
+        "roomKey": "kDa2MT6MtqkHjgFTJ9fkzrrWpytaLKSoLHwbT9INBuE=",
+        "blob": "ZxiZeq+qUPanklrKXKu12sEkS8vmtRqrqQQUiIJsjJU2b8Y2NGB6RTsQ/ENTMKfM5SPIIJFo/+4lm0IM1uYNDVW+",
+        "plaintext": "SHVzaGdhcmQgYXR0YWNobWVudCB2ZWN0b3I="
+    },
+    "callKey": {
+        "roomKey": "kDa2MT6MtqkHjgFTJ9fkzrrWpytaLKSoLHwbT9INBuE=",
+        "label": "hushgard-call-e2ee-v1",
+        "callKey": "L/4lw2cuUkgtFO11uQs+h/K8dUlNQrNKixe2mx5h2gY="
+    },
+    "backup": {
+        "passphrase": "correct horse battery staple",
+        "backup": "{\"v\":1,\"alg\":\"argon2id\",\"salt\":\"V+o357GbRqLASFQMduOI3g==\",\"nonce\":\"N8SDYlNWg8/CW85TDZV496x7LRLcCDTc\",\"ct\":\"E/4JYoUGEQXncw5lx9NjlrKe8Jsd5ufVA4QPLCv6+7OFFxNBPf4y/bNVA6wH3R03h/4Gp12RkjwM5MGQSvskzdMnXcd/zFGa6cMy0RAiTDoZ4dl1SxE0JDDOWZ5CVoVpdBMm4m2W38leLo63Eerk2FKiwtEq8i463RikpXu+hq1+6IlKBYbpCqSApNF9i3tG83aHpV+9rwhHDKUCM+8JMUbS3xT4Cz6OtPv6K8Jo+4d7Y3c9yC+0I+HqsABeV48Ys4mGUAE/0sr0A5+7Jh3jUzGFIKospD2mwiZbgwsOGIy5LqCXd06Js9Ta8jt0j2xC+skvtthknIM8alRF8bnQea9DRF7+m28is19ApfQygUU0tJ4w0/XAn+l9lnTlsMyhfq6yLWh/2N1+baOBwA==\"}",
+        "restores": {
+            "x25519Pub": "GsyrVAtRuZcH1LjFVGlmbo8yOAffIboBT/4l8b3U/2s=",
+            "ed25519Pub": "lAH2d88eIvmLQ8IyKDWAgpyOnPX6lWKZTOqHh5iUbDk=",
+            "publicKeyId": "85d67bf89d6b3b698cac60c2e089deead0b78f0b7957dd09dd0860ad78c4426e"
+        }
+    },
+    "safetyNumber": {
+        "a": "lAH2d88eIvmLQ8IyKDWAgpyOnPX6lWKZTOqHh5iUbDk=",
+        "b": "QG4538lRH/9xXeM/nUwDh+htsepeMcZLZLxWE8A/pwI=",
+        "safetyNumber": "72821 79064 42015 14258 11485 14820"
+    },
+    "keyTransparency": {
+        "directoryPublicKey": "LqYu1K7jeAIj6BQCHw/UX7sDpyvlFv2IajmHHNN45jI=",
+        "key": {
+            "userId": "0193a1b2-0000-7000-8000-000000000001",
+            "seq": 1,
+            "publicKeyId": "85d67bf89d6b3b698cac60c2e089deead0b78f0b7957dd09dd0860ad78c4426e",
+            "x25519Pub": "GsyrVAtRuZcH1LjFVGlmbo8yOAffIboBT/4l8b3U/2s=",
+            "ed25519Pub": "lAH2d88eIvmLQ8IyKDWAgpyOnPX6lWKZTOqHh5iUbDk=",
+            "issuedAt": "2026-10-24T12:00:00.000Z",
+            "signature": "t1jYw1a+lAR09l2/ZNNBKX3JsmcP9tX9qMTsrZtewq0z76i2yIzW8twCgYLks6jN8ilvAtTCqAJZeRQVTy3EAw=="
+        },
+        "binding": "hushgard-kt-v1|0193a1b2-0000-7000-8000-000000000001|1|85d67bf89d6b3b698cac60c2e089deead0b78f0b7957dd09dd0860ad78c4426e|GsyrVAtRuZcH1LjFVGlmbo8yOAffIboBT/4l8b3U/2s=|lAH2d88eIvmLQ8IyKDWAgpyOnPX6lWKZTOqHh5iUbDk=|2026-10-24T12:00:00.000Z"
+    }
+}

@@ -1,0 +1,8 @@
+# Generated / vendored — never formatted (Prettier also skips everything in .gitignore)
+node_modules/
+dist/
+coverage/
+package-lock.json
+
+# Markdown is re-indented separately — Prettier would re-align every table
+*.md
