@@ -1,7 +1,7 @@
 import 'reflect-metadata'; // @peculiar/x509 → tsyringe requires this polyfill
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as x509 from '@peculiar/x509';
-import { chainDeviceId, chainSerial, chainUserId, validateCertChain } from '../src/pki.js';
+import { chainDeviceId, chainSerial, chainUserId, validateCertChain } from './pki.js';
 
 /**
  * Client-side validation of an MLS credential's certificate chain (leaf <- org intermediate <-

@@ -8,8 +8,8 @@ import {
     restoreIdentity,
     safetyNumber,
     unsealRoomKey,
-} from '../src/index.js';
-import { ktBinding, verifyKtBinding } from '../src/kt.js';
+} from './index.js';
+import { ktBinding, verifyKtBinding } from './kt.js';
 import v from '../test-vectors/v1.json' with { type: 'json' };
 
 /**

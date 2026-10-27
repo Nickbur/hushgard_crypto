@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import _sodium from 'libsodium-wrappers-sumo';
-import { checkKtHistory, KT_LABEL, ktBinding, verifyKtBinding, type KtPublicKey, type SignedKey } from '../src/kt.js';
+import { checkKtHistory, KT_LABEL, ktBinding, verifyKtBinding, type KtPublicKey, type SignedKey } from './kt.js';
 
 /**
  * Key-transparency verification (PROTOCOL.md §10) against a real Ed25519 directory keypair made
