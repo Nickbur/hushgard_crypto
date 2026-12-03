@@ -16,7 +16,7 @@ import {
     encryptBytes,
     decryptBytes,
     LIBRARY,
-} from '../src/index.js';
+} from './index.js';
 import _sodium from 'libsodium-wrappers-sumo';
 import pkg from '../package.json' with { type: 'json' };
 
@@ -61,7 +61,7 @@ describe('LIBRARY', () => {
 describe('before initCrypto', () => {
     it('refuses to run any primitive until the library is initialized', async () => {
         vi.resetModules();
-        const fresh = await import('../src/index.js');
+        const fresh = await import('./index.js');
         expect(() => fresh.generateRoomKey()).toThrow('hushgard-crypto not initialized');
         expect(() => fresh.safetyNumber('a', 'b')).toThrow('hushgard-crypto not initialized');
         await fresh.initCrypto();

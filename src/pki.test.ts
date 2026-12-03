@@ -1,7 +1,7 @@
 import 'reflect-metadata'; // @peculiar/x509 → tsyringe requires this polyfill
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as x509 from '@peculiar/x509';
-import { chainDeviceId, chainSerial, chainUserId, validateCertChain } from '../src/pki.js';
+import { chainDeviceId, chainSerial, chainUserId, validateCertChain } from './pki.js';
 
 /**
  * Client-side validation of an MLS credential's certificate chain (leaf <- org intermediate <-
@@ -109,6 +109,51 @@ describe('validateCertChain', () => {
         expect(await validateCertChain(future.pem + inter.pem, root.pem)).toBe(false);
     });
 
+    it('rejects a chain whose intermediate is expired or not valid yet', async () => {
+        const window = async (notBefore: Date, notAfter: Date) => {
+            const i = await mint({
+                subject: 'CN=Org Intermediate',
+                issuer: 'CN=Network Root',
+                signingKey: root.keys.privateKey,
+                notBefore,
+                notAfter,
+            });
+            const l = await mint({
+                subject: 'CN=user-42',
+                issuer: 'CN=Org Intermediate',
+                signingKey: i.keys.privateKey,
+            });
+            return l.pem + '\n' + i.pem;
+        };
+        const expired = await window(new Date(Date.now() - 3 * DAY), new Date(Date.now() - 2 * DAY));
+        const future = await window(new Date(Date.now() + 2 * DAY), new Date(Date.now() + 3 * DAY));
+        expect(await validateCertChain(expired, root.pem)).toBe(false);
+        expect(await validateCertChain(future, root.pem)).toBe(false);
+    });
+
+    it('rejects a chain under an expired root', async () => {
+        const oldRootKeys = await keyPair();
+        const oldRoot = await x509.X509CertificateGenerator.createSelfSigned({
+            serialNumber: '0c',
+            name: 'CN=Network Root',
+            notBefore: new Date(Date.now() - 3 * DAY),
+            notAfter: new Date(Date.now() - 2 * DAY),
+            signingAlgorithm: ALG,
+            keys: oldRootKeys,
+        });
+        const i = await mint({
+            subject: 'CN=Org Intermediate',
+            issuer: 'CN=Network Root',
+            signingKey: oldRootKeys.privateKey,
+        });
+        const l = await mint({ subject: 'CN=user-42', issuer: 'CN=Org Intermediate', signingKey: i.keys.privateKey });
+        expect(await validateCertChain(l.pem + '\n' + i.pem, oldRoot.toString('pem'))).toBe(false);
+    });
+
+    it('matches the expected user id exactly, not as a prefix of the CN', async () => {
+        expect(await validateCertChain(chain, root.pem, 'user-4')).toBe(false);
+    });
+
     it('rejects a leaf not signed by the intermediate', async () => {
         const rogue = await keyPair();
         const forged = await mint({
@@ -173,5 +218,22 @@ describe('chain field extraction', () => {
         });
         expect(chainUserId(bare.pem)).toBeNull();
         expect(chainDeviceId(bare.pem)).toBeNull();
+    });
+
+    it('reads parsed subject fields only: no match inside another value, none when a field repeats', async () => {
+        const embedded = await mint({
+            subject: 'O=xCN=evil, L=xOU=evil',
+            issuer: 'CN=Org Intermediate',
+            signingKey: inter.keys.privateKey,
+        });
+        expect(chainUserId(embedded.pem)).toBeNull();
+        expect(chainDeviceId(embedded.pem)).toBeNull();
+        const twice = await mint({
+            subject: 'CN=user-42, CN=user-43',
+            issuer: 'CN=Org Intermediate',
+            signingKey: inter.keys.privateKey,
+        });
+        expect(chainUserId(twice.pem)).toBeNull();
+        expect(await validateCertChain(twice.pem + '\n' + inter.pem, root.pem, 'user-42')).toBe(false);
     });
 });

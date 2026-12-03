@@ -6,7 +6,7 @@ const LOGIC = { lines: 90, statements: 90, functions: 90, branches: 90 };
 export default defineConfig({
     test: {
         environment: 'node',
-        include: ['tests/**/*.test.ts'],
+        include: ['src/**/*.test.ts'],
         env: { TZ: 'UTC' },
         // Argon2id at its real cost (the backup test vector) takes ~0.5 s a call on a busy machine.
         testTimeout: 20_000,
@@ -14,6 +14,8 @@ export default defineConfig({
             enabled: true,
             provider: 'v8',
             include: ['src/**/*.ts'],
+            // Test code itself — the tests next to the code — as in the apps.
+            exclude: ['src/**/*.test.ts'],
             reporter: ['text-summary'],
             // `build` fails below these.
             thresholds: {

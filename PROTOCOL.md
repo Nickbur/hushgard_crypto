@@ -151,4 +151,4 @@ The leaf subject `OU` is the device id, and the leaf serial (hex) is used for re
 ## 12. Test vectors
 
 [test-vectors/v1.json](test-vectors/v1.json) holds fixed inputs and outputs for §2–§7, §9 and
-§10. `tests/vectors.test.ts` checks this implementation against them on every build.
+§10. `src/vectors.test.ts` checks this implementation against them on every build.

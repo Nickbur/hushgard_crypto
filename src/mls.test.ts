@@ -19,7 +19,7 @@ vi.mock('@nickbur/hushgard-mls', () => ({ default: h.init, MlsClient: h.FakeMlsC
 
 async function freshModule() {
     vi.resetModules();
-    return import('../src/mls.js');
+    return import('./mls.js');
 }
 
 beforeEach(() => {
