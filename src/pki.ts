@@ -1,9 +1,9 @@
-import 'reflect-metadata'; // @peculiar/x509 → tsyringe requires this polyfill
+import 'reflect-metadata'; // @peculiar/x509 -> tsyringe requires this polyfill
 import * as x509 from '@peculiar/x509';
 
 /**
- * Client-side X.509 chain validation for high_security MLS credentials (H5–H7).
- * A peer's MLS credential carries their cert chain (leaf←org-intermediate←network
+ * Client-side X.509 chain validation for high_security MLS credentials (H5-H7).
+ * A peer's MLS credential carries their cert chain (leaf<-org-intermediate<-network
  * root); we verify it against the root fetched from the central PKI, check
  * validity window + the subject binds the expected central identity.
  */
@@ -26,7 +26,7 @@ function validAt(cert: x509.X509Certificate, now: Date): boolean {
 }
 
 /**
- * Validate a leaf←intermediate←root chain against `rootPem`, the validity window of
+ * Validate a leaf<-intermediate<-root chain against `rootPem`, the validity window of
  * all three, and (optionally) that the leaf subject CN is exactly `expectedUserId`.
  * Returns true iff the chain is trustworthy.
  */

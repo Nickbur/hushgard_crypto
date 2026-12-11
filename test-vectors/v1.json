@@ -1,5 +1,5 @@
 {
-    "protocol": "Hushgard Crypto v1 — see PROTOCOL.md",
+    "protocol": "Hushgard Crypto v1: see PROTOCOL.md",
     "encoding": "base64 = RFC 4648 standard alphabet with padding; hex = lowercase",
     "identities": {
         "alice": {

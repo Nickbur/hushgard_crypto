@@ -4,8 +4,8 @@ The lock and key behind every Hushgard conversation, published openly so anyone 
 works.
 
 Hushgard is private chat and calls for organizations. Every message, file and call is locked on
-the sender's device and can only be opened by the people in the conversation — not by the
-organization's server, and not by the company that makes Hushgard. This library is that lock:
+the sender's device and can only be opened by the people in the conversation: not by the
+organization's server, and not by me as the maker of Hushgard. This library is that lock:
 it creates each person's keys, seals messages, files and calls, protects the key backup with a
 passphrase, produces the safety numbers people compare to make sure nobody is listening in, and
 checks that the keys the server hands out have not been swapped.
@@ -17,4 +17,4 @@ The extra-strong lock used by Hushgard's high-security chats lives next door, in
 - How it works, byte by byte: [PROTOCOL.md](PROTOCOL.md) and the [test vectors](test-vectors/).
 - License: [GNU AGPL-3.0-only](LICENSE).
 - Contributions: [CONTRIBUTING.md](CONTRIBUTING.md) under the [Contributor License Agreement](CLA.md).
-- Found a vulnerability? Report it privately as described in [SECURITY.md](SECURITY.md).
+- Vulnerabilities: report them privately as described in [SECURITY.md](SECURITY.md).

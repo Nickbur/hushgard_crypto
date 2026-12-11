@@ -1,20 +1,20 @@
 import _sodium from 'libsodium-wrappers-sumo';
 
 /**
- * Hushgard Crypto v1 — the core primitives and wire formats (byte-level spec: PROTOCOL.md).
+ * Hushgard Crypto v1: the core primitives and wire formats (byte-level spec: PROTOCOL.md).
  * Used by the Hushgard apps and by the node's AI worker. Vetted primitives via libsodium:
  *  - Identity: X25519 (crypto_box) for key-wrapping + Ed25519 for signing/safety-numbers.
  *  - Per-room key: XChaCha20-Poly1305 AEAD (random per-message nonce).
  *  - Key wrapping: crypto_box_seal (anonymous sealed box to a member's X25519 pub).
  *  - Backup: Argon2id-derived key + secretbox over the identity private keys.
  *
- * Model properties (deliberate): a static per-room key → new members get full
+ * Model properties (deliberate): a static per-room key -> new members get full
  * history; identity key is client-only with a downloadable/server-deletable
  * backup; the same key restores on N devices. No forward secrecy (by design).
- * NEVER hand-rolled primitives — only libsodium.
+ * NEVER hand-rolled primitives, only libsodium.
  */
 
-/** What this library is — the apps show it on their encryption-keys screen, linking to the source. */
+/** What this library is. The apps show it on their encryption-keys screen, linking to the source. */
 export const LIBRARY = {
     name: '@nickbur/hushgard-crypto',
     version: '1.0.0',
@@ -35,7 +35,7 @@ export async function initCrypto(): Promise<void> {
 }
 
 function ensure(): typeof _sodium {
-    if (!sodium) throw new Error('hushgard-crypto not initialized — call initCrypto() first');
+    if (!sodium) throw new Error('hushgard-crypto not initialized: call initCrypto() first');
     return sodium;
 }
 
@@ -61,7 +61,7 @@ export interface Identity {
     x25519Priv: string; // base64
     ed25519Pub: string; // base64
     ed25519Priv: string; // base64
-    publicKeyId: string; // hex(32-byte generichash of x25519 pub) — 64 chars
+    publicKeyId: string; // hex(32-byte generichash of x25519 pub), 64 chars
 }
 
 export function generateIdentity(): Identity {
@@ -77,7 +77,7 @@ export function generateIdentity(): Identity {
     };
 }
 
-/** Keyless BLAKE2b of arbitrary bytes (typings require the key arg → pass null). */
+/** Keyless BLAKE2b of arbitrary bytes (typings require the key arg -> pass null). */
 function genhash(len: number, input: Uint8Array): Uint8Array {
     return (ensure().crypto_generichash as unknown as (l: number, i: Uint8Array, k: null) => Uint8Array)(
         len,
@@ -86,7 +86,7 @@ function genhash(len: number, input: Uint8Array): Uint8Array {
     );
 }
 
-/** Deterministic id for an X25519 public key (hex, 64 chars → varchar(64)). */
+/** Deterministic id for an X25519 public key (hex, 64 chars -> varchar(64)). */
 export function publicKeyIdFor(x25519PubB64: string): string {
     return ensure().to_hex(genhash(32, fromB64(x25519PubB64)));
 }
@@ -112,7 +112,7 @@ export function unsealRoomKey(sealedB64: string, id: Pick<Identity, 'x25519Pub' 
 /**
  * Deterministically derive the call-media E2EE key from the chat's room key.
  * Domain-separated so it can never coincide with the message/attachment key.
- * All members share the room key → all derive the identical call key, which is
+ * All members share the room key -> all derive the identical call key, which is
  * what LiveKit's ExternalE2EEKeyProvider needs (it HKDF-expands + ratchets it).
  * Reuses the existing room-key trust; introduces no new key distribution.
  */
@@ -129,7 +129,7 @@ export function deriveCallKey(roomKeyB64: string): string {
 /**
  * Length buckets for message padding. Coarsening the plaintext length into a few
  * sizes reduces what an observer of ciphertext length learns (a metadata-leak
- * vector). Padding lives in an ignored `_p` field INSIDE the AEAD plaintext →
+ * vector). Padding lives in an ignored `_p` field INSIDE the AEAD plaintext ->
  * transparent to decrypt and backward/forward-compatible (readers ignore `_p`).
  */
 const PAD_BUCKETS = [128, 256, 512, 1024, 2048, 4096, 8192, 16384];
@@ -142,12 +142,12 @@ function padTarget(len: number): number {
 function padPayload(payload: unknown): unknown {
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return payload;
     const base = JSON.stringify(payload).length;
-    const padLen = padTarget(base) - base - 9; // ~ overhead of `,"_p":"…"`
+    const padLen = padTarget(base) - base - 9; // ~ overhead of `,"_p":"..."`
     if (padLen <= 0) return payload;
     return { ...(payload as Record<string, unknown>), _p: 'A'.repeat(padLen) };
 }
 
-/** Encrypt a message payload (any JSON) under a room key → transport string. */
+/** Encrypt a message payload (any JSON) under a room key -> transport string. */
 export function encryptMessage(payload: unknown, roomKeyB64: string): string {
     const s = ensure();
     const nonce = s.randombytes_buf(s.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
@@ -156,7 +156,7 @@ export function encryptMessage(payload: unknown, roomKeyB64: string): string {
     return JSON.stringify({ v: 1, n: b64(nonce), c: b64(ct) });
 }
 
-/** Decrypt a transport string under a room key → parsed payload. */
+/** Decrypt a transport string under a room key -> parsed payload. */
 export function decryptMessage<T = unknown>(encStr: string, roomKeyB64: string): T {
     const s = ensure();
     const { n, c } = JSON.parse(encStr) as { n: string; c: string };
@@ -188,7 +188,7 @@ export function decryptBytes(blob: Uint8Array, roomKeyB64: string): Uint8Array {
     return s.crypto_aead_xchacha20poly1305_ietf_decrypt(null, ct, null, nonce, fromB64(roomKeyB64));
 }
 
-/** Encrypt the identity's private keys under a passphrase (Argon2id) → backup blob. */
+/** Encrypt the identity's private keys under a passphrase (Argon2id) -> backup blob. */
 export function backupIdentity(passphrase: string, id: Identity): string {
     const s = ensure();
     const salt = s.randombytes_buf(s.crypto_pwhash_SALTBYTES);
