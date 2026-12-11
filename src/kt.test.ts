@@ -127,11 +127,11 @@ describe('checkKtHistory', () => {
             'bad signature at seq 2',
         ]);
         expect(await checkKtHistory(h, 'me', 'pk-mine', configured())).toEqual([
-            'current published key does not match this device — possible key substitution',
+            'current published key does not match this device: possible key substitution',
         ]);
     });
 
-    it('binds the caller user id, so another user’s chain does not verify', async () => {
+    it("binds the caller user id, so another user's chain does not verify", async () => {
         expect(await checkKtHistory(withoutUser(chain(1)), 'someone-else', 'pk1', configured())).toEqual([
             'bad signature at seq 1',
         ]);
@@ -152,7 +152,7 @@ describe('checkKtHistory', () => {
 
     it('reports unverified history when the KT key is unavailable', async () => {
         expect(await checkKtHistory(chain(1), 'me', 'pk1', unknown)).toEqual([
-            'kt key unavailable — history signatures not verified',
+            'kt key unavailable: history signatures not verified',
         ]);
     });
 

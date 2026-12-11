@@ -1,0 +1,37 @@
+{
+    "roots": [
+        "src",
+        "scripts",
+        "test-vectors",
+        "README.md",
+        "PROTOCOL.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "CLA.md",
+        "package.json",
+        "eslint.config.mjs",
+        "vitest.config.ts"
+    ],
+    "extensions": [
+        ".ts",
+        ".tsx",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".vue",
+        ".astro",
+        ".json",
+        ".css",
+        ".scss",
+        ".html",
+        ".md",
+        ".mdx",
+        ".yml",
+        ".yaml",
+        ".rs"
+    ],
+    "exclude": ["scripts/unslop-check.test.mjs"],
+    "copy": ["README.md", "PROTOCOL.md", "CONTRIBUTING.md", "SECURITY.md", "CLA.md"],
+    "allowWords": [],
+    "allowedFonts": []
+}

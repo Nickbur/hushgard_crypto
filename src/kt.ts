@@ -1,7 +1,7 @@
 import { initCrypto, verifyEd25519 } from './index.js';
 
 /**
- * Key transparency (D3) — the pure verification half (byte-level spec: PROTOCOL.md §10). The central
+ * Key transparency (D3): the pure verification half (byte-level spec: PROTOCOL.md §10). The central
  * directory signs every published identity key with its Ed25519 KT key; these functions check one
  * key's signature and a user's own append-only history. Fetching the KT key and the history, caching
  * and key pinning are the app's job: it passes what it fetched in. Fails CLOSED: KT counts as "off"
@@ -38,9 +38,9 @@ export function ktBinding(k: SignedKey): string {
 }
 
 /**
- * Verify a key's KT signature (fail closed). KT status unknown → false; node explicitly KT-less
- * (`configured: false`) → true; KT configured but no directory key, or the key lacks
- * signature/seq/issuedAt → false; otherwise the signature decides.
+ * Verify a key's KT signature (fail closed). KT status unknown -> false; node explicitly KT-less
+ * (`configured: false`) -> true; KT configured but no directory key, or the key lacks
+ * signature/seq/issuedAt -> false; otherwise the signature decides.
  */
 export async function verifyKtBinding(k: SignedKey, kt: KtPublicKey): Promise<boolean> {
     if (kt.unknown) return false;
@@ -64,7 +64,7 @@ export async function checkKtHistory(
     const problems: string[] = [];
     if (!history.length) return problems;
     await initCrypto();
-    if (kt.unknown) problems.push('kt key unavailable — history signatures not verified');
+    if (kt.unknown) problems.push('kt key unavailable: history signatures not verified');
     let lastSeq = 0;
     for (const h of history) {
         if ((h.seq ?? 0) !== lastSeq + 1) problems.push(`seq gap at ${h.seq}`);
@@ -78,7 +78,7 @@ export async function checkKtHistory(
     }
     const current = history[history.length - 1]!;
     if (current.publicKeyId !== expectedPublicKeyId) {
-        problems.push('current published key does not match this device — possible key substitution');
+        problems.push('current published key does not match this device: possible key substitution');
     }
     return problems;
 }

@@ -44,7 +44,7 @@
     ],
     "scripts": {
         "fix": "prettier --write --log-level warn . && eslint . --fix",
-        "build": "prettier --check . && eslint . && tsc -p tsconfig.json && vitest run && shx rm -rf dist && tsc -p tsconfig.build.json",
+        "build": "prettier --check . && eslint . && node scripts/unslop-check.mjs && tsc -p tsconfig.json && vitest run && shx rm -rf dist && tsc -p tsconfig.build.json",
         "re-install-deps": "npm cache clean --force && shx rm -rf node_modules dist package-lock.json && node scripts/prepare-local-deps.cjs && npm install",
         "prepare": "husky || exit 0"
     },

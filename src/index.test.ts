@@ -222,8 +222,8 @@ describe('Hushgard Crypto v1', () => {
         expect(() => restoreIdentity('wrong', blob)).toThrow();
     });
 
-    // The one test that runs Argon2id at its real cost — about 1 s alone, two to three times that on a busy
-    // machine — so it gets more than the default 5 s; every other backup test runs at the minimum cost.
+    // The one test that runs Argon2id at its real cost (about 1 s alone, two to three times that on a busy
+    // machine), so it gets more than the default 5 s; every other backup test runs at the minimum cost.
     it('derives the backup key with Argon2id at the moderate cost, both ways', () => {
         // The blob does not record its cost, so a restore must use the very cost the backup was made with.
         const pwhash = vi.spyOn(_sodium, 'crypto_pwhash');

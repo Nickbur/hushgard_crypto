@@ -33,7 +33,7 @@ function has(tool) {
 
 const mlsDir = resolve(root, '..', 'hushgard_mls');
 if (!existsSync(resolve(mlsDir, 'Cargo.toml'))) {
-    console.error('[prepare-local-deps] ../hushgard_mls not found — clone it next to hushgard_crypto and re-run.');
+    console.error('[prepare-local-deps] ../hushgard_mls not found: clone it next to hushgard_crypto and re-run.');
     process.exit(1);
 }
 

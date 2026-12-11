@@ -1,8 +1,8 @@
 import init, { MlsClient, p256_ciphersuite, type AddResult, type Decoded } from '@nickbur/hushgard-mls';
 
 /**
- * High-security MLS (RFC 9420) client — a thin typed wrapper over the OpenMLS wasm
- * module (`@nickbur/hushgard-mls`, P-256 / H1–H3). The wasm engine is loaded once; each
+ * High-security MLS (RFC 9420) client: a thin typed wrapper over the OpenMLS wasm
+ * module (`@nickbur/hushgard-mls`, P-256 / H1-H3). The wasm engine is loaded once; each
  * `MlsClient` holds a group-state provider whose bytes we persist encrypted at rest
  * (like the room-key backups), so high_security state survives restarts.
  *
@@ -11,13 +11,13 @@ import init, { MlsClient, p256_ciphersuite, type AddResult, type Decoded } from 
  */
 let ready: Promise<void> | null = null;
 
-/** Load the MLS wasm once (idempotent). A failed load is not cached — the next call retries. */
+/** Load the MLS wasm once (idempotent). A failed load is not cached, the next call retries. */
 export async function initMls(): Promise<void> {
     if (!ready) {
         ready = init().then(
             () => undefined,
             (error: unknown) => {
-                ready = null; // a failed load must not stick — the next call retries
+                ready = null; // a failed load must not stick, the next call retries
                 throw error;
             },
         );
