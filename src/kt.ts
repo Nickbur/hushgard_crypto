@@ -1,4 +1,4 @@
-import { initCrypto, verifyEd25519 } from './index.js';
+import { initCrypto, verifyEd25519, verifyIdentityBinding } from './index.js';
 
 /**
  * Key transparency (D3): the pure verification half (byte-level spec: PROTOCOL.md §10). The central
@@ -13,8 +13,9 @@ export interface SignedKey {
     userId: string;
     seq?: number;
     publicKeyId: string;
-    x25519Pub: string;
+    xwingPub: string;
     ed25519Pub: string;
+    keySig: string;
     signature?: string | null;
     issuedAt?: string | null;
 }
@@ -28,25 +29,34 @@ export interface KtPublicKey {
 }
 
 /** Domain-separation label of the signed binding (versioned). */
-export const KT_LABEL = 'hushgard-kt-v1';
+export const KT_LABEL = 'hushgard-kt-v2';
 
 /** The exact text the directory signs for a key. */
 export function ktBinding(k: SignedKey): string {
-    return [KT_LABEL, k.userId, String(k.seq ?? ''), k.publicKeyId, k.x25519Pub, k.ed25519Pub, k.issuedAt ?? ''].join(
-        '|',
-    );
+    return [
+        KT_LABEL,
+        k.userId,
+        String(k.seq ?? ''),
+        k.publicKeyId,
+        k.xwingPub,
+        k.ed25519Pub,
+        k.keySig,
+        k.issuedAt ?? '',
+    ].join('|');
 }
 
 /**
- * Verify a key's KT signature (fail closed). KT status unknown -> false; node explicitly KT-less
- * (`configured: false`) -> true; KT configured but no directory key, or the key lacks
- * signature/seq/issuedAt -> false; otherwise the signature decides.
+ * Verify a key: its own binding (the Ed25519 key signs the X-Wing key) always, and its KT signature
+ * fail-closed. KT status unknown -> false; node explicitly KT-less (`configured: false`) -> the
+ * binding decides; KT configured but no directory key, or the key lacks signature / seq / issuedAt
+ * -> false; otherwise the directory signature decides too.
  */
 export async function verifyKtBinding(k: SignedKey, kt: KtPublicKey): Promise<boolean> {
     if (kt.unknown) return false;
+    await initCrypto();
+    if (!verifyIdentityBinding(k)) return false;
     if (!kt.configured) return true;
     if (!kt.publicKey || !k.signature || k.seq == null || !k.issuedAt) return false;
-    await initCrypto();
     return verifyEd25519(k.signature, ktBinding(k), kt.publicKey);
 }
 
@@ -69,6 +79,7 @@ export async function checkKtHistory(
     for (const h of history) {
         if ((h.seq ?? 0) !== lastSeq + 1) problems.push(`seq gap at ${h.seq}`);
         lastSeq = h.seq ?? lastSeq;
+        if (!verifyIdentityBinding({ ...h, userId })) problems.push(`broken key binding at seq ${h.seq}`);
         if (kt.configured && kt.publicKey) {
             if (!h.signature) problems.push(`unsigned entry at seq ${h.seq}`);
             else if (!verifyEd25519(h.signature, ktBinding({ ...h, userId }), kt.publicKey)) {

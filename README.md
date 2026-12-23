@@ -21,9 +21,10 @@ Hushgard is private chat and calls for organizations. Every message, file and ca
 
 ## What's inside
 
-- `@nickbur/hushgard-crypto`: each person's keys (X25519 and Ed25519), room keys sealed to each member, message and file encryption (XChaCha20-Poly1305), the call key, the passphrase-protected key backup (Argon2id) and safety numbers.
+- `@nickbur/hushgard-crypto`: each person's identity (an Ed25519 signing key and an X-Wing key that combines ML-KEM-768 with X25519), versioned room keys sealed to each member and signed by the member who made them, signed message and file encryption (XChaCha20-Poly1305), the call key, the passphrase-protected key backup (Argon2id), the hand-over of an identity to a new device, device endorsements and safety numbers.
 - `@nickbur/hushgard-crypto/kt`: key transparency. Checks the directory's signature on a published key and a user's own key history.
-- `@nickbur/hushgard-crypto/pki`: validates the X.509 certificate chains that identify devices in high-security chats.
+- `@nickbur/hushgard-crypto/roster`: the signed chat roster. Replays the log of membership changes the members signed and says who may receive a chat's key.
+- `@nickbur/hushgard-crypto/pki`: validates the X.509 certificate chains that identify devices in high-security chats, against the intermediate pinned for each organization.
 - `@nickbur/hushgard-crypto/mls`: loads the MLS engine from [hushgard_mls](https://github.com/Nickbur/hushgard_mls) for high-security chats.
 
 It runs in browsers and in Node.js 24.16 or newer, and ships as ES modules with TypeScript types.
@@ -36,55 +37,78 @@ Two people share a room and exchange a message:
 import {
     initCrypto,
     generateIdentity,
+    publicIdentity,
     generateRoomKey,
-    sealRoomKeyTo,
-    unsealRoomKey,
+    keyScope,
+    signRoomKey,
+    verifyRoomKey,
+    sealKeyTo,
+    openSealedKey,
     encryptMessage,
-    decryptMessage,
+    openMessage,
+    verifyMessageAuthor,
     safetyNumber,
 } from '@nickbur/hushgard-crypto';
 
 await initCrypto(); // loads libsodium once
 
-const alice = generateIdentity();
-const bob = generateIdentity();
+const alice = generateIdentity('alice-account-id');
+const bob = generateIdentity('bob-account-id');
 
-// Alice creates a room and gives Bob its key, sealed to his public key.
+// Alice creates a room and gives Bob its first key version, sealed to his public identity for this chat and
+// version only, and signed by her so that a server can't hand out a key of its own.
+const scope = keyScope('chat', '7f3a9c', 1);
 const roomKey = generateRoomKey();
-const sealed = sealRoomKeyTo(roomKey, bob.x25519Pub);
-const bobsRoomKey = unsealRoomKey(sealed, bob);
+const statement = signRoomKey(roomKey, scope, alice);
+const sealed = sealKeyTo(roomKey, publicIdentity(bob), scope);
+const bobsRoomKey = openSealedKey(sealed, bob, scope);
+const madeByAlice = verifyRoomKey(statement, bobsRoomKey, scope, publicIdentity(alice)); // true
 
-// A message is any JSON value; objects are padded to a size bucket before encryption.
-const wire = encryptMessage({ text: 'The contract draft is in the shared folder' }, roomKey);
-const message = decryptMessage(wire, bobsRoomKey);
+// A message is any JSON value, bound to its chat, id and author, and signed by the author.
+const context = { scope, messageId: 'msg-1', authorId: alice.userId };
+const wire = encryptMessage({ text: 'The contract draft is in the shared folder' }, roomKey, context, alice);
+const opened = openMessage(wire, bobsRoomKey, context);
+const fromAlice = verifyMessageAuthor(opened, context, publicIdentity(alice)); // true
 
 // Both sides see the same 30 digits. Comparing them in person rules out a swapped key.
-const mine = safetyNumber(alice.ed25519Pub, bob.ed25519Pub);
-const theirs = safetyNumber(bob.ed25519Pub, alice.ed25519Pub);
+const mine = safetyNumber(publicIdentity(alice), publicIdentity(bob));
+const theirs = safetyNumber(publicIdentity(bob), publicIdentity(alice));
 ```
 
-Files go through `encryptBytes` and `decryptBytes` with the same room key, and `backupIdentity` / `restoreIdentity` move a person's keys to a new device under a passphrase.
+Files go through `encryptFile` and `decryptFile`, which also check the blob against the hash its message carries, and `backupIdentity` / `restoreIdentity` move a person's keys to a new device under a passphrase. A device that already has them can also seal them to the new one (`sealIdentityForLink` / `openLinkedIdentity`).
 
 ## How a conversation is protected
 
-- Each person has two key pairs, created on their own device: X25519 for receiving room keys and Ed25519 for signatures and safety numbers. The private keys never reach the server in the clear. The optional backup locks them with a key derived from a passphrase by Argon2id.
-- A regular chat has one room key. It's sealed to every member's X25519 key with `crypto_box_seal`, and it encrypts each message and file with XChaCha20-Poly1305 under a fresh random nonce.
-- That room key doesn't change, so a member who joins later can read the history, and regular chats have no forward secrecy. This is a deliberate trade-off. Chats that need forward secrecy and recovery after a compromised device use the high-security type, which runs on MLS.
+- Each person has two key pairs, created on their own device: Ed25519 for signatures and an X-Wing pair for receiving keys. The signing key signs the X-Wing key, so a directory can't swap one of them unnoticed. The private keys never reach the server in the clear. The optional backup locks them with a key derived from a passphrase by Argon2id.
+- A regular chat has a room key, delivered to every member through X-Wing, a hybrid of ML-KEM-768 and X25519: recorded traffic stays closed unless both are broken, a future quantum computer included. Each delivery is bound to its recipient, its chat and the key's version, and the member who made the key signs it, so a server can't hand everyone a key of its own.
+- The room key encrypts each message and file with XChaCha20-Poly1305 under a fresh random nonce, bound to the chat, the message id and the author, and the author signs every message: holding the room key doesn't let a member write as someone else.
+- When someone leaves or is removed, the next message goes under a new key version that only the remaining members get, so a person who is gone can't read what is written after. Earlier versions stay, so a member who joins later receives them all and reads the history; inside one version there is no forward secrecy. Chats that need forward secrecy and recovery after a compromised device use the high-security type, which runs on MLS with a hybrid post-quantum cipher suite.
+- Who gets a room key is decided by a log of membership changes the chat's owner and admins sign, not by the server's member list. A server can't add a person to a chat on its own.
 - Messages are padded to size buckets (128 bytes up to 16 KB, then multiples of 16 KB), so the length of the ciphertext tells an observer less.
 - A call in a regular chat uses a key derived from the room key. In a high-security chat it uses a secret exported from the current MLS epoch. Either key goes to LiveKit's end-to-end encryption.
-- A central directory signs every published identity key. The apps check that signature, treat a key as unverified when its status can't be confirmed, check the user's own key history and warn when a contact's key changes.
-- Two people can compare a 30-digit safety number computed from both their Ed25519 keys. If both screens show the same number, nobody swapped a key between them.
-- In high-security chats every device carries an X.509 certificate chain from its organization up to the network root, and the apps validate it before trusting the device.
+- A central directory signs every published identity key. The apps check that signature, treat a key as unverified when its status can't be confirmed, check the user's own key history and hold back a chat's key from a contact whose key changed until someone checks it.
+- Two people can compare a 30-digit safety number computed from both keys of each of them. If both screens show the same number, nobody swapped a key between them.
+- In high-security chats every device carries an X.509 certificate chain from its organization up to the network root, and the apps validate it before trusting the device. A device joins only after its owner's identity key has endorsed it, so signing in to an account isn't enough to read its high-security chats.
 
 The library encrypts content and keys. What a server needs to deliver messages, such as who is in a room and when messages arrive, stays visible to that server.
 
 ## Check it yourself
 
-[PROTOCOL.md](PROTOCOL.md) describes every format byte by byte, and [test-vectors/v1.json](test-vectors/v1.json) pins fixed inputs and outputs for them. `src/vectors.test.ts` checks this code against the vectors on every build, so an independent implementation that reproduces them speaks the same protocol.
+[PROTOCOL.md](PROTOCOL.md) describes every format byte by byte, and [test-vectors/v2.json](test-vectors/v2.json) pins fixed inputs and outputs for them. `src/vectors.test.ts` checks this code against the vectors on every build, so an independent implementation that reproduces them speaks the same protocol.
 
 ## Install
 
-The package isn't on npm yet. Until it is, build it from source next to [hushgard_mls](https://github.com/Nickbur/hushgard_mls). You need Node.js 24.16 or newer and [Rust](https://rustup.rs) for the MLS engine.
+```bash
+npm install @nickbur/hushgard-crypto
+```
+
+The `/mls` entry also needs the engine, at exactly this version:
+
+```bash
+npm install @nickbur/hushgard-mls@1.0.0
+```
+
+To build from source, you need Node.js 24.16 or newer and [Rust](https://rustup.rs) for the MLS engine:
 
 ```bash
 git clone https://github.com/Nickbur/hushgard_mls.git
@@ -95,13 +119,17 @@ npm install
 npm run build
 ```
 
-`prepare-local-deps.cjs` compiles the MLS engine to WebAssembly and installs the wasm32 target and wasm-pack if they're missing. `npm run build` writes the compiled library to `dist/`. A project in the same folder can then depend on it with `"@nickbur/hushgard-crypto": "file:../hushgard_crypto"`.
+`prepare-local-deps.cjs` compiles the MLS engine to WebAssembly and installs the wasm32 target and wasm-pack if they're missing. `npm run build` writes the compiled library to `dist/`.
 
 ## Development
 
 `npm run build` is the gate: formatting, lint, a check on text and styles, types, tests with coverage thresholds (90% for every metric, 80% for every file), then the compile to `dist/`. `npm run fix` applies the Prettier and ESLint fixes. Tests sit next to the code in `src/`.
 
 Bug reports go to [GitHub issues](https://github.com/Nickbur/hushgard_crypto/issues). A pull request is merged after you sign the [Contributor License Agreement](CLA.md), and [CONTRIBUTING.md](CONTRIBUTING.md) lists what a change has to meet. Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
+
+## Releasing
+
+I release by tagging a commit `vX.Y.Z`. The [release workflow](.github/workflows/release.yml) stops unless the tag matches the version in `package.json`. It builds the MLS engine from the [hushgard_mls](https://github.com/Nickbur/hushgard_mls) tag named in `peerDependencies`, so that tag comes first, then runs the whole `npm run build` and publishes to npm. The package carries [provenance](https://docs.npmjs.com/generating-provenance-statements), which links it to the commit and the workflow run that built it: `npm audit signatures` checks it in your project.
 
 ## License
 

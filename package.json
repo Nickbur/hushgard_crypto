@@ -1,9 +1,8 @@
 {
     "name": "@nickbur/hushgard-crypto",
-    "private": true,
     "version": "1.0.0",
     "type": "module",
-    "description": "Hushgard's end-to-end encryption library: libsodium primitives and wire formats, identity backup, safety numbers, key-transparency verification, MLS credential checks and the MLS engine wrapper.",
+    "description": "Hushgard's end-to-end encryption library: libsodium primitives and wire formats (post-quantum key wrapping, signed messages), identity backup and hand-over to a new device, device endorsements, safety numbers, key-transparency verification, the signed chat roster, MLS credential checks and the MLS engine wrapper.",
     "license": "AGPL-3.0-only",
     "author": "Mykola Burakov",
     "homepage": "https://github.com/Nickbur/hushgard_crypto#readme",
@@ -30,6 +29,10 @@
         "./mls": {
             "types": "./dist/mls.d.ts",
             "default": "./dist/mls.js"
+        },
+        "./roster": {
+            "types": "./dist/roster.d.ts",
+            "default": "./dist/roster.js"
         },
         "./pki": {
             "types": "./dist/pki.d.ts",

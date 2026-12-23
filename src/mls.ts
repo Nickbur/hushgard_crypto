@@ -1,4 +1,4 @@
-import init, { MlsClient, p256_ciphersuite, type AddResult, type Decoded } from '@nickbur/hushgard-mls';
+import init, { MlsClient, ciphersuite, type AddResult, type Decoded } from '@nickbur/hushgard-mls';
 
 /**
  * High-security MLS (RFC 9420) client: a thin typed wrapper over the OpenMLS wasm
@@ -49,5 +49,5 @@ export function b64ToU8(b: string): Uint8Array {
     return u;
 }
 
-export { MlsClient, p256_ciphersuite };
+export { MlsClient, ciphersuite };
 export type { AddResult, Decoded };

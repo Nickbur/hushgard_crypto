@@ -1,0 +1,68 @@
+# The same gate as `npm run build`, for every push and pull request. Pull
+# requests from forks run here too: this workflow reads no secrets and writes
+# nothing.
+name: CI
+
+on:
+    push:
+        branches: [main, develop]
+    pull_request:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ci-${{ github.ref }}
+    cancel-in-progress: true
+
+env:
+    RUST_VERSION: 1.100.1
+    WASM_PACK_VERSION: 0.15.1
+
+jobs:
+    build:
+        name: Build
+        # A pull request from develop holds what the push to develop has checked already.
+        if: github.event.pull_request.head.label != format('{0}:develop', github.repository_owner)
+        runs-on: ubuntu-latest
+        steps:
+            # Side by side, because package.json takes the engine from ../hushgard_mls/pkg.
+            - uses: actions/checkout@v7
+              with:
+                  path: hushgard_crypto
+                  persist-credentials: false
+
+            # The engine from the same branch the change goes to: the two libraries move together.
+            - uses: actions/checkout@v7
+              with:
+                  repository: Nickbur/hushgard_mls
+                  ref: ${{ github.base_ref || github.ref_name }}
+                  path: hushgard_mls
+                  persist-credentials: false
+
+            - name: Rust
+              run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: hushgard_mls
+
+            - name: wasm-pack
+              run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            - name: MLS engine
+              working-directory: hushgard_crypto
+              run: node scripts/prepare-local-deps.cjs
+
+            # No lockfile in the repository, so `npm install`, never `npm ci`.
+            - name: Node tools
+              working-directory: hushgard_crypto
+              run: npm install
+
+            - name: Build
+              working-directory: hushgard_crypto
+              run: npm run build
