@@ -12,10 +12,10 @@ const h = vi.hoisted(() => {
             FakeMlsClient.made.push(this);
         }
     }
-    return { init: vi.fn(async () => ({})), FakeMlsClient, p256: vi.fn() };
+    return { init: vi.fn(async () => ({})), FakeMlsClient, ciphersuite: vi.fn() };
 });
 
-vi.mock('@nickbur/hushgard-mls', () => ({ default: h.init, MlsClient: h.FakeMlsClient, p256_ciphersuite: h.p256 }));
+vi.mock('@nickbur/hushgard-mls', () => ({ default: h.init, MlsClient: h.FakeMlsClient, ciphersuite: h.ciphersuite }));
 
 async function freshModule() {
     vi.resetModules();
@@ -64,7 +64,7 @@ describe('createMlsClient', () => {
     it('re-exports the engine types and ciphersuite', async () => {
         const mls = await freshModule();
         expect(mls.MlsClient).toBe(h.FakeMlsClient);
-        expect(mls.p256_ciphersuite).toBe(h.p256);
+        expect(mls.ciphersuite).toBe(h.ciphersuite);
     });
 });
 
