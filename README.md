@@ -21,10 +21,10 @@ Hushgard is private chat and calls for organizations. Every message, file and ca
 
 ## What's inside
 
-- `@nickbur/hushgard-crypto`: each person's identity (an Ed25519 signing key and an X-Wing key that combines ML-KEM-768 with X25519), versioned room keys sealed to each member and signed by the member who made them, signed message and file encryption (XChaCha20-Poly1305), the call key, the passphrase-protected key backup (Argon2id), the hand-over of an identity to a new device, device endorsements and safety numbers.
+- `@nickbur/hushgard-crypto`: each person's identity (an Ed25519 signing key and an X-Wing key that combines ML-KEM-768 with X25519), versioned room keys sealed to each member and signed by the member who made them, signed message and file encryption (XChaCha20-Poly1305), per-epoch call keys, guest call links, the sealed inbox for webhook bots, the passphrase-protected key backup (Argon2id), the hand-over of an identity to a new device, device endorsements, admin endorsements of bot and bridge keys and safety numbers.
 - `@nickbur/hushgard-crypto/kt`: key transparency. Checks the directory's signature on a published key and a user's own key history.
 - `@nickbur/hushgard-crypto/roster`: the signed chat roster. Replays the log of membership changes the members signed and says who may receive a chat's key.
-- `@nickbur/hushgard-crypto/pki`: validates the X.509 certificate chains that identify devices in high-security chats, against the intermediate pinned for each organization.
+- `@nickbur/hushgard-crypto/pki`: validates the X.509 certificate chains that identify devices in high-security chats, against the intermediate pinned for each organization, and checks that a high-security message comes from the author it is shown under.
 - `@nickbur/hushgard-crypto/mls`: loads the MLS engine from [hushgard_mls](https://github.com/Nickbur/hushgard_mls) for high-security chats.
 
 It runs in browsers and in Node.js 24.16 or newer, and ships as ES modules with TypeScript types.
@@ -75,7 +75,7 @@ const mine = safetyNumber(publicIdentity(alice), publicIdentity(bob));
 const theirs = safetyNumber(publicIdentity(bob), publicIdentity(alice));
 ```
 
-Files go through `encryptFile` and `decryptFile`, which also check the blob against the hash its message carries, and `backupIdentity` / `restoreIdentity` move a person's keys to a new device under a passphrase. A device that already has them can also seal them to the new one (`sealIdentityForLink` / `openLinkedIdentity`).
+Files go through `encryptFile` and `decryptFile`, which also check the blob against the hash its message carries. Large ones go chunk by chunk through `createFileEncryptor` and `createFileDecryptor`, whose `final()` must pass before any of the plaintext is used. With every part already downloaded, `createFileHashCheck` checks them before anything is decrypted. `backupIdentity` / `restoreIdentity` move a person's keys to a new device under a passphrase. A device that already has them can also seal them to the new one (`sealIdentityForLink` / `openLinkedIdentity`).
 
 ## How a conversation is protected
 
@@ -85,7 +85,10 @@ Files go through `encryptFile` and `decryptFile`, which also check the blob agai
 - When someone leaves or is removed, the next message goes under a new key version that only the remaining members get, so a person who is gone can't read what is written after. Earlier versions stay, so a member who joins later receives them all and reads the history; inside one version there is no forward secrecy. Chats that need forward secrecy and recovery after a compromised device use the high-security type, which runs on MLS with a hybrid post-quantum cipher suite.
 - Who gets a room key is decided by a log of membership changes the chat's owner and admins sign, not by the server's member list. A server can't add a person to a chat on its own.
 - Messages are padded to size buckets (128 bytes up to 16 KB, then multiples of 16 KB), so the length of the ciphertext tells an observer less.
-- A call in a regular chat uses a key derived from the room key. In a high-security chat it uses a secret exported from the current MLS epoch. Either key goes to LiveKit's end-to-end encryption.
+- A call in a regular chat has a fresh key each time someone joins or leaves, sealed to every participant and signed by the person who made it. In a high-security chat the key is a secret exported from the current MLS epoch. Either key goes to LiveKit's end-to-end encryption.
+- A guest joins a call through a link that carries a secret and a public key in the part of the address the browser never sends. Members check the guest's key with the secret and sign who is let in, and the guest takes a call key only with a member's signature, so a server that never saw the link can't swap a key in either direction. A link is a secret anyone holding it can use: a host who compares the guest's key code with them also catches a swap by someone who saw it. A link stops working when the chat's key changes.
+- Text from a webhook bot reaches the server in the clear. The server seals it to a key only the chat's members can derive, and stores that.
+- A bot that reads a chat, or a bridge to another messenger, gets room keys only while an admin of the organization vouches for its key with their own signature, so a server can't put a key of its own in the bot's place.
 - A central directory signs every published identity key. The apps check that signature, treat a key as unverified when its status can't be confirmed, check the user's own key history and hold back a chat's key from a contact whose key changed until someone checks it.
 - Two people can compare a 30-digit safety number computed from both keys of each of them. If both screens show the same number, nobody swapped a key between them.
 - In high-security chats every device carries an X.509 certificate chain from its organization up to the network root, and the apps validate it before trusting the device. A device joins only after its owner's identity key has endorsed it, so signing in to an account isn't enough to read its high-security chats.
@@ -134,6 +137,8 @@ I release by tagging a commit `vX.Y.Z`. The [release workflow](.github/workflows
 ## License
 
 [GNU Affero General Public License v3.0](LICENSE). You can run, study, change and share the code. If you run a modified version for others over a network, the AGPL requires you to offer them its source.
+
+An [additional permission](LICENSE-ADDITIONAL-PERMISSION.md) covers programs that use the library unmodified to talk to Hushgard servers, such as bots and integrations: they can carry a license of their own. The library itself stays under the AGPL.
 
 The Hushgard apps, server software and services are separate products and aren't part of this repository. I build them: [hushgard.com](https://hushgard.com), [burakov.net](https://burakov.net).
 

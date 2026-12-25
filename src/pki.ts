@@ -38,30 +38,47 @@ async function signedBy(cert: x509.X509Certificate, issuer: x509.X509Certificate
     );
 }
 
-/** Is `inter` an intermediate the root issued for this organization, both inside their validity window. */
-async function isOrgIntermediate(
-    inter: x509.X509Certificate,
-    root: x509.X509Certificate,
-    orgId: string,
-    now: Date,
-): Promise<boolean> {
-    return (
-        validAt(inter, now) &&
-        validAt(root, now) &&
-        subjectField(inter, 'CN') === `Hushgard Org ${orgId} Intermediate CA` &&
-        (await signedBy(inter, root))
-    );
+/** Did the root issue `inter` as this organization's intermediate CA. Validity windows are the caller's. */
+async function issuedForOrg(inter: x509.X509Certificate, root: x509.X509Certificate, orgId: string): Promise<boolean> {
+    return subjectField(inter, 'CN') === `Hushgard Org ${orgId} Intermediate CA` && (await signedBy(inter, root));
 }
 
 /** May this certificate be pinned as the organization's intermediate CA. */
 export async function verifyOrgIntermediate(interPem: string, rootPem: string, orgId: string): Promise<boolean> {
     try {
-        return await isOrgIntermediate(
-            new x509.X509Certificate(interPem),
-            new x509.X509Certificate(rootPem),
-            orgId,
-            new Date(),
-        );
+        const inter = new x509.X509Certificate(interPem);
+        const root = new x509.X509Certificate(rootPem);
+        const now = new Date();
+        return validAt(inter, now) && validAt(root, now) && (await issuedForOrg(inter, root, orgId));
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * The leaf of a chain that was issued for `orgId`: under that organization's pinned intermediate, which the
+ * root signed, and itself signed by it and naming the organization. Null otherwise. Validity windows, the
+ * leaf's user and its key are the caller's to check.
+ */
+async function orgLeaf(
+    chain: x509.X509Certificate[],
+    root: x509.X509Certificate,
+    pinned: x509.X509Certificate,
+    orgId: string,
+): Promise<x509.X509Certificate | null> {
+    const [leaf, inter] = chain;
+    if (!leaf || !inter) return null;
+    if (!sameBytes(inter.rawData, pinned.rawData)) return null;
+    if (!(await issuedForOrg(inter, root, orgId))) return null;
+    if (!(await signedBy(leaf, inter)) || subjectField(leaf, 'O') !== orgId) return null;
+    return leaf;
+}
+
+/** Is the certificate's public key exactly this MLS signature key (raw P-256 point, base64). */
+async function holdsKey(cert: x509.X509Certificate, sigPub: string): Promise<boolean> {
+    try {
+        const certKey = await crypto.subtle.exportKey('raw', await cert.publicKey.export());
+        return sameBytes(certKey, Uint8Array.from(atob(sigPub), (c) => c.charCodeAt(0)).buffer);
     } catch {
         return false;
     }
@@ -93,22 +110,108 @@ export async function validateCertChain(
 ): Promise<boolean> {
     try {
         const chain = parsePemChain(chainPem);
-        if (chain.length < 2) return false;
-        const leaf = chain[0]!;
-        const inter = chain[1]!;
         const root = new x509.X509Certificate(rootPem);
+        const leaf = await orgLeaf(chain, root, new x509.X509Certificate(expected.intermediate), expected.orgId);
         const now = new Date();
-
-        if (!sameBytes(inter.rawData, new x509.X509Certificate(expected.intermediate).rawData)) return false;
-        if (!(await isOrgIntermediate(inter, root, expected.orgId, now))) return false;
-        if (!validAt(leaf, now) || !(await signedBy(leaf, inter))) return false;
-        if (subjectField(leaf, 'CN') !== expected.userId || subjectField(leaf, 'O') !== expected.orgId) return false;
-
-        const certKey = await crypto.subtle.exportKey('raw', await leaf.publicKey.export());
-        return sameBytes(certKey, Uint8Array.from(atob(expected.sigPub), (c) => c.charCodeAt(0)).buffer);
+        if (!leaf || ![leaf, chain[1]!, root].every((cert) => validAt(cert, now))) return false;
+        if (subjectField(leaf, 'CN') !== expected.userId) return false;
+        return await holdsKey(leaf, expected.sigPub);
     } catch {
         return false;
     }
+}
+
+/** How far ahead of this device's clock a sender's certificate may start. */
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+/** The certificates a sender's chain is held to. */
+export interface SenderAnchors {
+    /** The network root CA, PEM. */
+    root: string;
+    /** The intermediate CA pinned for an organization, PEM; null when none can be pinned for it. */
+    intermediateOf: (orgId: string) => string | null | Promise<string | null>;
+}
+
+/**
+ * Why a message can't be shown as its claimed author's, in the order the checks run. Every reason is about
+ * what was sent except `clock_or_validity`: the chain passes all else and only a validity window is off,
+ * which a wrong clock on this device causes too, so such a message is checked again later.
+ */
+export type SenderRefusal =
+    | 'malformed'
+    | 'not_x509'
+    | 'no_pinned_intermediate'
+    | 'untrusted_chain'
+    | 'key_mismatch'
+    | 'wrong_author'
+    | 'clock_or_validity';
+
+export type SenderCheck = { ok: true } | { ok: false; reason: SenderRefusal };
+
+/** The fields of the engine's `Decoded.sender` this check reads. */
+interface MlsSender {
+    credential_type: string;
+    sig_pub: string;
+    cert: string;
+}
+
+function parseSender(json: string): MlsSender | null {
+    try {
+        const sender = JSON.parse(json) as Partial<MlsSender> | null;
+        const fields = [sender?.credential_type, sender?.sig_pub, sender?.cert];
+        return fields.every((field) => typeof field === 'string') ? (sender as MlsSender) : null;
+    } catch {
+        return null;
+    }
+}
+
+/** The certificates of a base64 PEM chain; empty when it can't be read. */
+function decodeChain(cert: string): x509.X509Certificate[] {
+    try {
+        return parsePemChain(atob(cert));
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Is a high-security message (or Commit) really from the user the delivery service names as its author
+ * (PROTOCOL.md §8). `senderJson` is `Decoded.sender` of the MLS engine. Unlike `validateCertChain`, the
+ * leaf's expiry is not held against today: a late message carries the certificate of its own epoch, and
+ * MLS membership in that epoch is what bounds it. A failing `intermediateOf` or an unreadable anchor
+ * rejects the promise, so trouble on this side is never read as a verdict: a message MLS has opened can't be
+ * opened again.
+ */
+export async function verifyMlsSender(
+    senderJson: string,
+    claimedAuthorId: string,
+    anchors: SenderAnchors,
+): Promise<SenderCheck> {
+    const refuse = (reason: SenderRefusal): SenderCheck => ({ ok: false, reason });
+
+    const sender = parseSender(senderJson);
+    if (!sender) return refuse('malformed');
+    if (sender.credential_type !== 'x509') return refuse('not_x509');
+    const chain = decodeChain(sender.cert);
+    if (chain.length < 2) return refuse('malformed');
+
+    const orgId = subjectField(chain[0]!, 'O');
+    if (!orgId) return refuse('untrusted_chain');
+    const pinned = await anchors.intermediateOf(orgId);
+    if (!pinned) return refuse('no_pinned_intermediate');
+
+    const root = new x509.X509Certificate(anchors.root);
+    const intermediate = new x509.X509Certificate(pinned);
+    // A certificate that can't be checked is as untrusted as one that fails.
+    const leaf = await orgLeaf(chain, root, intermediate, orgId).catch(() => null);
+    if (!leaf) return refuse('untrusted_chain');
+    if (!(await holdsKey(leaf, sender.sig_pub))) return refuse('key_mismatch');
+    if (subjectField(leaf, 'CN') !== claimedAuthorId) return refuse('wrong_author');
+
+    const now = new Date();
+    const inTime =
+        validAt(intermediate, now) && validAt(root, now) && leaf.notBefore.getTime() <= now.getTime() + CLOCK_SKEW_MS;
+    return inTime ? { ok: true } : refuse('clock_or_validity');
 }
 
 /** Extract the leaf subject CN (the central userId) from a cert chain. */

@@ -2,7 +2,7 @@
     "name": "@nickbur/hushgard-crypto",
     "version": "1.0.0",
     "type": "module",
-    "description": "Hushgard's end-to-end encryption library: libsodium primitives and wire formats (post-quantum key wrapping, signed messages), identity backup and hand-over to a new device, device endorsements, safety numbers, key-transparency verification, the signed chat roster, MLS credential checks and the MLS engine wrapper.",
+    "description": "Hushgard's end-to-end encryption library: libsodium primitives and wire formats (post-quantum key wrapping, signed messages), identity backup and hand-over to a new device, device endorsements, bot and bridge key endorsements, safety numbers, key-transparency verification, the signed chat roster, MLS credential checks and the MLS engine wrapper.",
     "license": "AGPL-3.0-only",
     "author": "Mykola Burakov",
     "homepage": "https://github.com/Nickbur/hushgard_crypto#readme",
@@ -43,6 +43,7 @@
     "files": [
         "dist",
         "PROTOCOL.md",
+        "LICENSE-ADDITIONAL-PERMISSION.md",
         "test-vectors"
     ],
     "scripts": {
@@ -52,8 +53,8 @@
         "prepare": "husky || exit 0"
     },
     "dependencies": {
-        "@peculiar/x509": "2.1.0",
-        "libsodium-wrappers-sumo": "0.8.4",
+        "@peculiar/x509": "3.1.0",
+        "libsodium-wrappers-sumo": "0.9.0",
         "reflect-metadata": "0.2.2"
     },
     "peerDependencies": {
@@ -68,20 +69,20 @@
         "@eslint/js": "10.0.1",
         "@nickbur/hushgard-mls": "file:../hushgard_mls/pkg",
         "@types/libsodium-wrappers-sumo": "0.8.2",
-        "@types/node": "24.19.1",
-        "@vitest/coverage-v8": "5.0.3",
-        "@vitest/eslint-plugin": "1.6.27",
-        "eslint": "10.11.0",
-        "eslint-config-prettier": "10.1.8",
-        "globals": "17.13.0",
+        "@types/node": "24.19.5",
+        "@vitest/coverage-v8": "5.1.2",
+        "@vitest/eslint-plugin": "1.6.28",
+        "eslint": "10.17.0",
+        "eslint-config-prettier": "10.2.0",
+        "globals": "17.15.1",
         "husky": "9.1.7",
-        "lint-staged": "17.6.0",
-        "prettier": "3.9.9",
+        "lint-staged": "17.7.1",
+        "prettier": "3.10.3",
         "shx": "0.4.0",
         "typescript": "6.0.3",
-        "typescript-eslint": "8.71.0",
-        "vite": "8.3.2",
-        "vitest": "5.0.3"
+        "typescript-eslint": "8.77.0",
+        "vite": "8.4.6",
+        "vitest": "5.1.2"
     },
     "engines": {
         "node": ">=24.16.0"
