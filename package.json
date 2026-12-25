@@ -90,5 +90,8 @@
     "lint-staged": {
         "*.{js,mjs,cjs,ts,mts,cts}": "eslint --fix --no-warn-ignored",
         "*": "prettier --write --ignore-unknown"
+    },
+    "allowScripts": {
+        "fsevents": false
     }
 }
