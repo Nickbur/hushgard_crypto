@@ -8,6 +8,11 @@ import _sodium from 'libsodium-wrappers-sumo';
  *  - Per-room key: XChaCha20-Poly1305 AEAD, bound to its chat, message id and author.
  *  - Key wrapping: X-Wing encapsulation -> AEAD, bound to the recipient key and the chat or topic.
  *  - Messages are signed by their author's Ed25519 key.
+ *  - Calls: a fresh key per epoch, sealed to each participant and signed by its maker. A guest by link is checked
+ *    with a secret the server never sees, and admitted and handed keys under a signature of the link's own key.
+ *  - Webhook bot texts are sealed to a key pair derived from the room key before the server stores them.
+ *  - A bot's or bridge's key is trusted only with an org admin's signature over it (and dropped on a revocation).
+ *  - Files: one AEAD blob, or for large ones a secretstream that is written and read chunk by chunk.
  *  - Backup: Argon2id-derived key + secretbox over the identity secrets.
  *  - A new device gets the identity from the backup or sealed to it by an existing device, and its
  *    MLS key is endorsed by the identity before others admit it to a high-security chat.
@@ -66,6 +71,13 @@ function genhash(len: number, input: Uint8Array, key: Uint8Array | null = null):
         input,
         key,
     );
+}
+
+/** A 32-byte key or nothing: keyed with an empty input, BLAKE2b is the unkeyed hash anyone can compute. */
+function key32(keyB64: string): Uint8Array {
+    const raw = fromB64(keyB64);
+    if (raw.length !== 32) throw new Error('not a 32-byte key');
+    return raw;
 }
 
 /**
@@ -183,28 +195,41 @@ export function generateRoomKey(): string {
 
 export type KeyScopeKind = 'chat' | 'topic';
 
+/** What a versioned scope names: a version of a room key, or a key epoch of a call (`call:<callId>#<epoch>`). */
+export type ScopeKind = KeyScopeKind | 'call';
+
 /** Nine digits: far more than a chat will ever need, and short enough that every parser agrees on it. */
 const MAX_KEY_VERSION = 999_999_999;
 
 /**
  * The scope of one version of a chat's or topic's key: `chat:<id>#<version>`. A chat gets a new key version whenever
  * someone leaves it, so a person who is gone can't read what is written after. Every envelope, message and file is
- * bound to the versioned scope, so nothing moves between versions.
+ * bound to the versioned scope, so nothing moves between versions. A call's key epochs are scoped the same way.
  */
-export function keyScope(kind: KeyScopeKind, id: string, version: number): string {
+export function keyScope(kind: ScopeKind, id: string, version: number): string {
     if (!Number.isInteger(version) || version < 1 || version > MAX_KEY_VERSION) {
         throw new Error('a key version is a whole number from 1');
     }
-    if (!id || id.includes('#') || id.includes('|')) throw new Error('not a chat or topic id');
+    if (!id || id.includes('#') || id.includes('|')) throw new Error('not a chat, topic or call id');
     return `${kind}:${id}#${version}`;
 }
 
-const KEY_SCOPE = /^(chat|topic):([^#|]+)#([1-9][0-9]{0,8})$/;
+const KEY_SCOPE = /^(chat|topic|call):([^#|]+)#([1-9][0-9]{0,8})$/;
 
 /** The parts of a versioned key scope, or null for any other scope (`draft:<chatId>`, an unversioned one). */
-export function parseKeyScope(scope: string): { kind: KeyScopeKind; id: string; version: number } | null {
+export function parseKeyScope(scope: string): { kind: ScopeKind; id: string; version: number } | null {
     const m = KEY_SCOPE.exec(scope);
-    return m ? { kind: m[1] as KeyScopeKind, id: m[2]!, version: Number(m[3]) } : null;
+    return m ? { kind: m[1] as ScopeKind, id: m[2]!, version: Number(m[3]) } : null;
+}
+
+/** Room key statements are for chats and topics: a call key has a statement of its own, with its roster. */
+function isRoomScope(scope: string): boolean {
+    const kind = parseKeyScope(scope)?.kind;
+    return kind === 'chat' || kind === 'topic';
+}
+
+function isCallScope(scope: string): boolean {
+    return parseKeyScope(scope)?.kind === 'call';
 }
 
 /** Who made a key version, signed: without it a server could hand everyone a key of its own and read what follows. */
@@ -222,7 +247,7 @@ const ROOM_KEY_LABEL = 'hushgard-room-key-v2';
 
 function roomKeyStatementText(scope: string, keyB64: string, by: string, k: string, h: string): string {
     // A keyed hash commits to the key without revealing it: the statement is stored on the server.
-    const commitment = ensure().to_hex(genhash(32, utf8(ROOM_KEY_LABEL), fromB64(keyB64)));
+    const commitment = ensure().to_hex(genhash(32, utf8(ROOM_KEY_LABEL), key32(keyB64)));
     return `${ROOM_KEY_LABEL}|${scope}|${commitment}|${by}|${k}|${h}`;
 }
 
@@ -233,7 +258,7 @@ export function signRoomKey(
     maker: Pick<Identity, 'userId' | 'publicKeyId' | 'ed25519Priv'>,
     rosterHead = '',
 ): RoomKeyStatement {
-    if (!parseKeyScope(scope)) throw new Error('a key statement needs a versioned scope');
+    if (!isRoomScope(scope)) throw new Error('a key statement needs a versioned scope of a chat or topic');
     const text = roomKeyStatementText(scope, keyB64, maker.userId, maker.publicKeyId, rosterHead);
     return { by: maker.userId, k: maker.publicKeyId, h: rosterHead, s: signEd25519(text, maker.ed25519Priv) };
 }
@@ -245,7 +270,7 @@ export function verifyRoomKey(
     scope: string,
     maker: PublicIdentity,
 ): boolean {
-    if (!parseKeyScope(scope)) return false;
+    if (!isRoomScope(scope)) return false;
     return (
         maker.userId === statement.by &&
         maker.publicKeyId === statement.k &&
@@ -314,22 +339,489 @@ export function sealKeyTo(keyB64: string, recipient: PublicIdentity, scope: stri
         fromB64(recipient.xwingPub),
         KEY_ENVELOPE,
         wrapAd(recipient.publicKeyId, scope),
-        fromB64(keyB64),
+        isCallScope(scope) ? key32(keyB64) : fromB64(keyB64),
     );
 }
 
 /** Open a key sealed to my identity for `scope` (throws on a foreign, moved or damaged envelope). */
 export function openSealedKey(envelopeB64: string, me: Identity, scope: string): string {
-    return b64(openFromXwing(envelopeB64, me.xwingSeed, KEY_ENVELOPE, wrapAd(me.publicKeyId, scope)));
+    const key = b64(openFromXwing(envelopeB64, me.xwingSeed, KEY_ENVELOPE, wrapAd(me.publicKeyId, scope)));
+    // A call key feeds a keyed hash (`callFrameKey`), so its sender doesn't get to choose its length.
+    if (isCallScope(scope)) key32(key);
+    return key;
 }
 
 /**
- * Deterministically derive the call-media E2EE key from the chat's room key. Domain-separated so it
- * can never coincide with the message / attachment key; every member derives the identical key,
- * which is what LiveKit's ExternalE2EEKeyProvider needs (it HKDF-expands and ratchets it).
+ * The earlier call key of regular chats, derived from the chat's room key and so the same for the chat's whole life.
+ * Calls now take a fresh key per epoch (`generateCallKey`), and a call with epoch keys never falls back to this one:
+ * a person who joins or leaves a call doesn't keep its key.
  */
 export function deriveCallKey(roomKeyB64: string): string {
     return b64(genhash(32, concat(utf8('hushgard-call-e2ee-v1'), fromB64(roomKeyB64))));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// One-time X-Wing keys, and the ids that go into signed and bound texts
+
+function oneTimeXwingKeys(): { publicKey: string; seed: string } {
+    const s = ensure();
+    const seed = s.randombytes_buf(s.crypto_kem_xwing_SEEDBYTES);
+    return { publicKey: b64(s.crypto_kem_xwing_seed_keypair(seed).publicKey), seed: b64(seed) };
+}
+
+function xwingPublicKey(publicKeyB64: string): Uint8Array {
+    const raw = fromB64(publicKeyB64);
+    if (raw.length !== ensure().crypto_kem_xwing_PUBLICKEYBYTES) throw new Error('not an X-Wing public key');
+    return raw;
+}
+
+/** Printable ASCII, so that every language sorts and encodes it the same way. */
+const ASCII = /^[!-~]+$/;
+
+/** An id that separates parts of a text or roster entry can't hold a separator, or two texts could read alike. */
+function checkId(id: string): string {
+    if (!ASCII.test(id) || /[|:]/.test(id)) throw new Error('not an id');
+    return id;
+}
+
+function hashHex(bytes: Uint8Array): string {
+    return ensure().to_hex(genhash(32, bytes));
+}
+
+/** Crockford base32: no I, L, O or U, so a code read off one screen and typed on another can't be misread. */
+const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const CODE_LENGTH = 16;
+
+/**
+ * 80 bits of a digest as 16 characters a person can compare. No fewer: a code that stands for a public key must be
+ * out of reach of someone who makes key pairs until one matches.
+ */
+function code16(digest: Uint8Array): string {
+    let code = '';
+    let buffer = 0;
+    let bits = 0;
+    for (const byte of digest) {
+        buffer = ((buffer << 8) | byte) & 0xfff;
+        bits += 8;
+        while (bits >= 5 && code.length < CODE_LENGTH) {
+            bits -= 5;
+            code += CODE_ALPHABET[(buffer >> bits) & 31];
+        }
+    }
+    return code;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Call epoch keys: a fresh key whenever someone joins or leaves a call
+
+const CALL_KEY_LABEL = 'hushgard-call-key-v1';
+const CALL_FRAME_LABEL = 'hushgard-call-frame-v1';
+
+/** A fresh key for one epoch of a call, base64 32 bytes. */
+export function generateCallKey(): string {
+    return b64(ensure().randombytes_buf(32));
+}
+
+/** A participant with an account, as the roster of a call epoch names them. */
+export function callRosterEntryForMember(member: Pick<PublicIdentity, 'userId' | 'publicKeyId'>): string {
+    return `${checkId(member.userId)}:${checkId(member.publicKeyId)}`;
+}
+
+/** A guest, named by the id of their join and a hash of the public key call keys are sealed to. */
+export function callRosterEntryForGuest(guestId: string, xwingPubB64: string): string {
+    return `guest:${checkId(guestId)}:${hashHex(xwingPublicKey(xwingPubB64))}`;
+}
+
+/** One hash for who is in a call epoch, whatever order or how often the entries are listed. */
+export function callRosterHash(entries: string[]): string {
+    if (!entries.every((entry) => ASCII.test(entry))) throw new Error('not a call roster entry');
+    return hashHex(utf8([...new Set(entries)].sort().join('\n')));
+}
+
+/** Who made a call epoch key and for whom: without it a server could hand everyone a key of its own. */
+export interface CallKeyStatement {
+    /** The participant who made this epoch key. */
+    by: string;
+    /** Their publicKeyId: which key signed. */
+    k: string;
+    /** `callRosterHash` of the participants the key was made for. */
+    r: string;
+    s: string;
+}
+
+const ROSTER_HASH = /^[0-9a-f]{64}$/;
+
+function callKeyStatementText(scope: string, keyB64: string, by: string, k: string, r: string): string {
+    const commitment = ensure().to_hex(genhash(32, utf8(CALL_KEY_LABEL), key32(keyB64)));
+    return `${CALL_KEY_LABEL}|${scope}|${commitment}|${by}|${k}|${r}`;
+}
+
+/** Sign an epoch key as its maker, for the roster it is sealed to. */
+export function signCallKey(
+    keyB64: string,
+    scope: string,
+    maker: Pick<Identity, 'userId' | 'publicKeyId' | 'ed25519Priv'>,
+    rosterHash: string,
+): CallKeyStatement {
+    if (!isCallScope(scope)) throw new Error('a call key statement needs a call scope');
+    if (!ROSTER_HASH.test(rosterHash)) throw new Error('not a call roster hash');
+    const text = callKeyStatementText(scope, keyB64, maker.userId, maker.publicKeyId, rosterHash);
+    return { by: maker.userId, k: maker.publicKeyId, r: rosterHash, s: signEd25519(text, maker.ed25519Priv) };
+}
+
+/** Did `maker` sign exactly this key for this scope and the roster the statement names. */
+export function verifyCallKey(
+    statement: CallKeyStatement,
+    keyB64: string,
+    scope: string,
+    maker: PublicIdentity,
+): boolean {
+    if (!isCallScope(scope)) return false;
+    return (
+        maker.userId === statement.by &&
+        maker.publicKeyId === statement.k &&
+        verifyIdentityBinding(maker) &&
+        verifyEd25519(
+            statement.s,
+            callKeyStatementText(scope, keyB64, statement.by, statement.k, statement.r),
+            maker.ed25519Pub,
+        )
+    );
+}
+
+/**
+ * May the reader use an opened epoch key: the statement verifies, its maker and the reader are both in the roster the
+ * reader observed for this epoch, and that roster is the one the key was made for. The caller puts into `roster` only
+ * participants it checked itself (PROTOCOL.md §6), and never accepts that epoch or a lower one again.
+ */
+export function acceptsCallKey(
+    statement: CallKeyStatement,
+    keyB64: string,
+    scope: string,
+    maker: PublicIdentity,
+    roster: string[],
+    me: Pick<PublicIdentity, 'userId' | 'publicKeyId'>,
+): boolean {
+    return (
+        verifyCallKey(statement, keyB64, scope, maker) &&
+        roster.includes(callRosterEntryForMember(maker)) &&
+        roster.includes(callRosterEntryForMember(me)) &&
+        callRosterHash(roster) === statement.r
+    );
+}
+
+/**
+ * What goes to LiveKit's external key provider for an epoch, as a string: web, iOS and Android derive the media key
+ * from a string alike. The epoch key itself stays out of the media library.
+ */
+export function callFrameKey(epochKeyB64: string): string {
+    return b64(genhash(32, utf8(CALL_FRAME_LABEL), key32(epochKeyB64)));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Guest call links: what a link holds stays in the URL fragment, which no server receives, and a signing key
+// of its own lets only the chat's members admit a guest or hand one a call key
+
+const GUEST_LINK_LABEL = 'hushgard-guest-link-v1';
+const GUEST_ADMIT_LABEL = 'hushgard-guest-admit-v1';
+const GUEST_KEY_LABEL = 'hushgard-guest-key-v1';
+const GUEST_CODE_LABEL = 'hushgard-guest-code-v1';
+const GUEST_EVICT_LABEL = 'hushgard-guest-evict-v1';
+const GUEST_ENVELOPE: EnvelopeKind = {
+    version: 0x03,
+    label: 'hushgard-guest-key-wrap-v1',
+    name: 'a guest key envelope',
+};
+
+/** A guest link as the chat's members hold it. A guest gets the first two, from the fragment. */
+export interface GuestLink {
+    /** 32 random bytes, base64url: proves that a guest holds the link. */
+    secret: string;
+    /** The link's Ed25519 public key, base64url: what a guest checks call key deliveries against. */
+    publicKey: string;
+    /** Its Ed25519 secret key, base64: signs admissions and deliveries, members only. */
+    signingKey: string;
+}
+
+const toUrl = (u: Uint8Array): string => ensure().to_base64(u, _sodium.base64_variants.URLSAFE_NO_PADDING);
+
+function fromUrl32(value: string, name: string): Uint8Array {
+    const raw = ensure().from_base64(value, _sodium.base64_variants.URLSAFE_NO_PADDING);
+    if (raw.length !== 32) throw new Error(`not ${name}`);
+    return raw;
+}
+
+const guestLinkSecret = (secretB64url: string): Uint8Array => fromUrl32(secretB64url, 'a guest link secret');
+
+function guestLinkFrom(secret: Uint8Array, signingSeed: Uint8Array): GuestLink {
+    const pair = ensure().crypto_sign_seed_keypair(signingSeed);
+    return { secret: toUrl(secret), publicKey: toUrl(pair.publicKey), signingKey: b64(pair.privateKey) };
+}
+
+export function generateGuestLink(): GuestLink {
+    const s = ensure();
+    return guestLinkFrom(s.randombytes_buf(32), s.randombytes_buf(32));
+}
+
+/** What goes after `#` in the link's address. */
+export function guestLinkFragment(link: Pick<GuestLink, 'secret' | 'publicKey'>): string {
+    return `${link.secret}.${link.publicKey}`;
+}
+
+/** The two halves of a link's fragment, or null when it is not one (cut off, retyped or another kind of link). */
+export function parseGuestLinkFragment(fragment: string): Pick<GuestLink, 'secret' | 'publicKey'> | null {
+    const [secret, publicKey, ...rest] = fragment.replace(/^#/, '').split('.');
+    if (!secret || !publicKey || rest.length) return null;
+    try {
+        guestLinkSecret(secret);
+        fromUrl32(publicKey, 'a guest link key');
+    } catch {
+        return null;
+    }
+    return { secret, publicKey };
+}
+
+/** One key per use of the link secret, so what the server is given for one use tells nothing about another. */
+function guestLinkKey(secretB64url: string, use: 'access' | 'mac'): Uint8Array {
+    return genhash(32, utf8(`${GUEST_LINK_LABEL}|${use}`), guestLinkSecret(secretB64url));
+}
+
+/** What the server stores for a link and asks of a guest before the lobby: it can't forge a join with it. */
+export function guestLinkAccessToken(secretB64url: string): string {
+    return ensure().to_hex(guestLinkKey(secretB64url, 'access'));
+}
+
+/** The one-time key pair of a guest's visit. `seed` never leaves the guest's browser. */
+export interface GuestCallKeys {
+    /** X-Wing public key, base64. */
+    publicKey: string;
+    seed: string;
+}
+
+export function generateGuestCallKeys(): GuestCallKeys {
+    return oneTimeXwingKeys();
+}
+
+function guestJoinMac(
+    secretB64url: string,
+    linkId: string,
+    guestId: string,
+    displayName: string,
+    xwingPubB64: string,
+): Uint8Array {
+    xwingPublicKey(xwingPubB64);
+    // Only the display name may hold a separator: it sits between parts that can't, so the text reads one way.
+    const text = `${checkId(linkId)}|${checkId(guestId)}|${displayName}|${xwingPubB64}`;
+    return genhash(32, utf8(text), guestLinkKey(secretB64url, 'mac'));
+}
+
+/** A guest's proof that they hold the link, bound to their name and the key they want call keys sealed to. */
+export function guestJoinTag(
+    secretB64url: string,
+    linkId: string,
+    guestId: string,
+    displayName: string,
+    xwingPubB64: string,
+): string {
+    return b64(guestJoinMac(secretB64url, linkId, guestId, displayName, xwingPubB64));
+}
+
+/**
+ * Check a guest's join: the server never holds the secret, so it can neither swap a guest's key or name nor add a
+ * guest of its own. A guest gets call keys only with an admission too (`verifyGuestAdmission`). False on anything
+ * malformed.
+ */
+export function verifyGuestJoinTag(
+    tagB64: string,
+    secretB64url: string,
+    linkId: string,
+    guestId: string,
+    displayName: string,
+    xwingPubB64: string,
+): boolean {
+    const s = ensure();
+    let expected: Uint8Array;
+    let actual: Uint8Array;
+    try {
+        expected = guestJoinMac(secretB64url, linkId, guestId, displayName, xwingPubB64);
+        actual = fromB64(tagB64);
+    } catch {
+        return false;
+    }
+    return actual.length === expected.length && s.memcmp(actual, expected);
+}
+
+/**
+ * The code of a guest's key, shown by the guest's page and in the host's lobby. A link is a bearer secret: whoever
+ * holds it can, with the server's help, put a key of their own under a waiting guest's name, and comparing the codes
+ * over a channel the server doesn't carry is how a host catches that.
+ */
+export function guestKeyCode(linkId: string, guestId: string, guestPublicKeyB64: string): string {
+    xwingPublicKey(guestPublicKeyB64);
+    return code16(genhash(32, utf8(`${GUEST_CODE_LABEL}|${checkId(linkId)}|${checkId(guestId)}|${guestPublicKeyB64}`)));
+}
+
+/** A guest of one call, as an admission or an eviction names them. */
+export interface GuestInCall {
+    callId: string;
+    linkId: string;
+    guestId: string;
+}
+
+/** One guest let into one call. */
+export interface GuestAdmission extends GuestInCall {
+    /** The X-Wing public key of the guest's join, base64. */
+    guestPublicKey: string;
+    /** The name the host saw when they let the guest in. */
+    displayName: string;
+}
+
+function guestAdmissionText({ callId, linkId, guestId, guestPublicKey, displayName }: GuestAdmission): string {
+    const keyHash = hashHex(xwingPublicKey(guestPublicKey));
+    const ids = `${checkId(callId)}|${checkId(linkId)}|${checkId(guestId)}`;
+    return `${GUEST_ADMIT_LABEL}|${ids}|${keyHash}|${hashHex(utf8(displayName))}`;
+}
+
+/** Sign a guest into a call, as the host who lets them in from the lobby. */
+export function signGuestAdmission(admission: GuestAdmission, signingKeyB64: string): string {
+    return signEd25519(guestAdmissionText(admission), signingKeyB64);
+}
+
+/** Did the link's signing key sign this text. False on anything malformed, the text's own parts included. */
+function signedByLink(signatureB64: string, text: () => string, linkPublicKeyB64url: string): boolean {
+    let signed: string;
+    let publicKey: string;
+    try {
+        signed = text();
+        publicKey = b64(fromUrl32(linkPublicKeyB64url, 'a guest link key'));
+    } catch {
+        return false;
+    }
+    return verifyEd25519(signatureB64, signed, publicKey);
+}
+
+/**
+ * Did a holder of the link's signing key let this guest into this call. The lobby alone is the server's word.
+ * `linkPublicKeyB64url` is that of a link record opened with `openGuestLink`.
+ */
+export function verifyGuestAdmission(
+    signatureB64: string,
+    admission: GuestAdmission,
+    linkPublicKeyB64url: string,
+): boolean {
+    return signedByLink(signatureB64, () => guestAdmissionText(admission), linkPublicKeyB64url);
+}
+
+function guestEvictionText({ callId, linkId, guestId }: GuestInCall): string {
+    return `${GUEST_EVICT_LABEL}|${checkId(callId)}|${checkId(linkId)}|${checkId(guestId)}`;
+}
+
+/** Take a guest out of a call for good: their admission alone would hold for every later epoch. */
+export function signGuestEviction(guest: GuestInCall, signingKeyB64: string): string {
+    return signEd25519(guestEvictionText(guest), signingKeyB64);
+}
+
+/** Once this verifies, no key of this call is sealed to the guest again, whatever their admission says. */
+export function verifyGuestEviction(signatureB64: string, guest: GuestInCall, linkPublicKeyB64url: string): boolean {
+    return signedByLink(signatureB64, () => guestEvictionText(guest), linkPublicKeyB64url);
+}
+
+/** A call epoch key on its way to a guest. */
+export interface GuestKeyDelivery {
+    envelope: string;
+    /** By the link's signing key: a guest takes no key without it. */
+    signature: string;
+}
+
+function guestWrapAd(xwingPub: Uint8Array, scope: string): Uint8Array {
+    if (!isCallScope(scope)) throw new Error('a guest is given call keys only');
+    return utf8(`${GUEST_ENVELOPE.label}|guest:${hashHex(xwingPub)}|${scope}`);
+}
+
+function guestDeliveryText(scope: string, guestId: string, envelopeB64: string): string {
+    return `${GUEST_KEY_LABEL}|${scope}|${checkId(guestId)}|${hashHex(fromB64(envelopeB64))}`;
+}
+
+/**
+ * Seal a call epoch key to a guest whose join tag and admission verified and who wasn't evicted, and sign the delivery
+ * with the link's signing key: anyone can seal to a public key, so the signature is what tells the guest a member
+ * sent it.
+ */
+export function sealKeyToGuest(
+    epochKeyB64: string,
+    guest: { guestId: string; publicKey: string },
+    scope: string,
+    signingKeyB64: string,
+): GuestKeyDelivery {
+    const xwingPub = xwingPublicKey(guest.publicKey);
+    const envelope = sealToXwing(xwingPub, GUEST_ENVELOPE, guestWrapAd(xwingPub, scope), key32(epochKeyB64));
+    return { envelope, signature: signEd25519(guestDeliveryText(scope, guest.guestId, envelope), signingKeyB64) };
+}
+
+/** A guest opens an epoch key: one signed with the key of their link, sealed to them, for this epoch. */
+export function openGuestSealedKey(
+    delivery: GuestKeyDelivery,
+    keys: GuestCallKeys,
+    guestId: string,
+    scope: string,
+    linkPublicKeyB64url: string,
+): string {
+    const ad = guestWrapAd(xwingPublicKey(keys.publicKey), scope);
+    const linkKey = b64(fromUrl32(linkPublicKeyB64url, 'a guest link key'));
+    if (!verifyEd25519(delivery.signature, guestDeliveryText(scope, guestId, delivery.envelope), linkKey)) {
+        throw new Error('the key is not signed for this guest by a member of the link');
+    }
+    const key = b64(openFromXwing(delivery.envelope, keys.seed, GUEST_ENVELOPE, ad));
+    key32(key);
+    return key;
+}
+
+function guestLinkAd(chatScope: string, linkId: string, linkPublicKeyB64url: string): Uint8Array {
+    if (parseKeyScope(chatScope)?.kind !== 'chat') throw new Error('a guest link belongs to a chat key version');
+    return utf8(`${GUEST_LINK_LABEL}|${chatScope}|${checkId(linkId)}|${linkPublicKeyB64url}`);
+}
+
+/** Keep a link for the chat's members, under the room key: each of their devices can then admit and check guests. */
+export function sealGuestLink(link: GuestLink, roomKeyB64: string, chatScope: string, linkId: string): string {
+    const s = ensure();
+    const nonce = s.randombytes_buf(s.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+    // The first half of an Ed25519 secret key is its seed.
+    const material = concat(guestLinkSecret(link.secret), fromB64(link.signingKey).subarray(0, 32));
+    const ct = s.crypto_aead_xchacha20poly1305_ietf_encrypt(
+        material,
+        guestLinkAd(chatScope, linkId, link.publicKey),
+        null,
+        nonce,
+        fromB64(roomKeyB64),
+    );
+    return b64(concat(nonce, ct));
+}
+
+/**
+ * Open a link record. Pass the newest chat key version you hold: a link dies when the chat's key moves on, since
+ * whoever left still knows what was in it.
+ */
+export function openGuestLink(
+    sealedB64: string,
+    roomKeyB64: string,
+    chatScope: string,
+    linkId: string,
+    linkPublicKeyB64url: string,
+): GuestLink {
+    const s = ensure();
+    const sealed = fromB64(sealedB64);
+    const npub = s.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
+    const material = s.crypto_aead_xchacha20poly1305_ietf_decrypt(
+        null,
+        sealed.subarray(npub),
+        guestLinkAd(chatScope, linkId, linkPublicKeyB64url),
+        sealed.subarray(0, npub),
+        fromB64(roomKeyB64),
+    );
+    if (material.length !== 64) throw new Error('not a guest link record');
+    const link = guestLinkFrom(material.subarray(0, 32), material.subarray(32));
+    if (link.publicKey !== linkPublicKeyB64url) throw new Error('the link record holds another key');
+    return link;
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -523,6 +1015,216 @@ export function decryptFile(blob: Uint8Array, keyB64: string, scope: string, exp
 }
 
 // ---------------------------------------------------------------------------------------------------
+// Streamed files: written and read one chunk at a time, so memory stays at about one chunk
+
+/** Plaintext bytes in every chunk of a streamed file but the last, which holds what is left. */
+export const FILE_STREAM_CHUNK = 4 * 1024 * 1024;
+
+export interface FileEncryptor {
+    /** The secretstream header, base64: the message that names the file carries it. */
+    header: string;
+    /** The next part. Every chunk but the last is exactly the chunk size; only an empty file has an empty chunk. */
+    push(chunk: Uint8Array, last: boolean): Uint8Array;
+    /** hex BLAKE2b-32(header || every part), there once the last chunk is in. */
+    hash(): string;
+}
+
+export interface FileDecryptor {
+    /**
+     * The plaintext of the next part, in order. It is NOT yet known to be the file the message names: nothing
+     * may be shown, parsed or handed on before `final()` passed, and on a throw it must be discarded.
+     */
+    push(part: Uint8Array): Uint8Array;
+    /** Throws unless every part was read and they hash to what the message carries. */
+    final(): void;
+}
+
+/** Checks downloaded parts against their message before anything is decrypted. */
+export interface FileHashCheck {
+    /** The next part as stored, in order. */
+    push(part: Uint8Array): void;
+    /** Throws unless these are exactly the parts the message names. */
+    final(): void;
+}
+
+/** A key for one file. High-security chats have no room key, so each of their files gets its own. */
+export function newFileKey(): string {
+    return b64(ensure().crypto_secretstream_xchacha20poly1305_keygen());
+}
+
+function fileStreamAd(scope: string): Uint8Array {
+    return utf8(`hushgard-file-v3|${scope}`);
+}
+
+function checkChunkSize(chunkSize: number): void {
+    if (!Number.isInteger(chunkSize) || chunkSize < 1 || chunkSize > FILE_STREAM_CHUNK) {
+        throw new Error('not a chunk size for a streamed file');
+    }
+}
+
+/** The running hash of a stream, started over its header. */
+function streamDigest(header: Uint8Array) {
+    const s = ensure();
+    const state = s.crypto_generichash_init(null, 32);
+    s.crypto_generichash_update(state, header);
+    return {
+        add: (part: Uint8Array): void => s.crypto_generichash_update(state, part),
+        /** Frees the state, so it is called once. */
+        hex: (): string => s.to_hex(s.crypto_generichash_final(state, 32)),
+    };
+}
+
+/** Every part but the last holds a whole chunk, and only the single part of an empty file holds nothing. */
+function partFits(length: number, index: number, parts: number, chunkSize: number): boolean {
+    const size = length - ensure().crypto_secretstream_xchacha20poly1305_ABYTES;
+    return index === parts - 1 ? size <= chunkSize && size >= (index === 0 ? 0 : 1) : size === chunkSize;
+}
+
+function streamHeader(headerB64: string, parts: number): Uint8Array {
+    if (!Number.isSafeInteger(parts) || parts < 1) throw new Error('a streamed file has at least one part');
+    const header = fromB64(headerB64);
+    if (header.length !== ensure().crypto_secretstream_xchacha20poly1305_HEADERBYTES) {
+        throw new Error('not a streamed file header');
+    }
+    return header;
+}
+
+/**
+ * Encrypt a file chunk by chunk under a room / topic key or a key of its own (`newFileKey`), bound to the
+ * scope. Each part is stored as its own object; the signed message carries the header, the hash, the number
+ * of parts and the chunk size.
+ */
+export function createFileEncryptor(keyB64: string, scope: string, chunkSize = FILE_STREAM_CHUNK): FileEncryptor {
+    const s = ensure();
+    checkChunkSize(chunkSize);
+    const { state, header } = s.crypto_secretstream_xchacha20poly1305_init_push(key32(keyB64));
+    const digest = streamDigest(header);
+    const ad = fileStreamAd(scope);
+    let parts = 0;
+    let hash: string | null = null;
+    return {
+        header: b64(header),
+        push(chunk, last) {
+            if (hash !== null) throw new Error('the last chunk of this file is already in');
+            if (chunk.length > chunkSize || (!last && chunk.length !== chunkSize)) {
+                throw new Error('every chunk but the last is exactly the chunk size, and none is larger');
+            }
+            if (chunk.length === 0 && parts > 0) throw new Error('only an empty file has an empty chunk');
+            const part = s.crypto_secretstream_xchacha20poly1305_push(
+                state,
+                chunk,
+                ad,
+                last
+                    ? s.crypto_secretstream_xchacha20poly1305_TAG_FINAL
+                    : s.crypto_secretstream_xchacha20poly1305_TAG_MESSAGE,
+            );
+            digest.add(part);
+            parts += 1;
+            if (last) hash = digest.hex();
+            return part;
+        },
+        hash() {
+            if (hash === null) throw new Error('the file hash is known once the last chunk is in');
+            return hash;
+        },
+    };
+}
+
+/**
+ * Read a streamed file part by part, given what its message carries. The stream itself refuses an altered,
+ * moved or reordered part; the final tag refuses a shortened one. The hash is what ties the parts to this
+ * message (whoever holds the key can write another valid stream under the same header), and it can only be
+ * checked at the end: see `FileDecryptor.push`.
+ */
+export function createFileDecryptor(
+    keyB64: string,
+    scope: string,
+    headerB64: string,
+    expectedHash: string,
+    parts: number,
+    chunkSize = FILE_STREAM_CHUNK,
+): FileDecryptor {
+    const s = ensure();
+    checkChunkSize(chunkSize);
+    const header = streamHeader(headerB64, parts);
+    const state = s.crypto_secretstream_xchacha20poly1305_init_pull(header, key32(keyB64));
+    const digest = streamDigest(header);
+    const ad = fileStreamAd(scope);
+    let read = 0;
+    let closed = false;
+
+    /** Closed until the step succeeds: nothing that follows a refused part can be trusted. */
+    const enter = (): void => {
+        if (closed) throw new Error('this file decryptor is finished');
+        closed = true;
+    };
+
+    return {
+        push(part) {
+            enter();
+            if (read === parts) throw new Error('more parts than its message names');
+            const last = read === parts - 1;
+            if (!partFits(part.length, read, parts, chunkSize)) throw new Error('a file part has the wrong size');
+            const opened = s.crypto_secretstream_xchacha20poly1305_pull(state, part, ad);
+            if (!opened) throw new Error('a file part was altered, moved or is under another chat or key');
+            const tag = last
+                ? s.crypto_secretstream_xchacha20poly1305_TAG_FINAL
+                : s.crypto_secretstream_xchacha20poly1305_TAG_MESSAGE;
+            if (opened.tag !== tag) {
+                throw new Error(last ? 'the file is cut short' : 'the file ends before its last part');
+            }
+            digest.add(part);
+            read += 1;
+            closed = false;
+            return opened.message;
+        },
+        final() {
+            enter();
+            if (read !== parts) throw new Error('file parts are missing');
+            if (digest.hex() !== expectedHash) throw new Error('file does not match the hash its message carries');
+        },
+    };
+}
+
+/**
+ * The hash of a streamed file needs no key, so whoever already holds every part can check them all first and
+ * decrypt nothing that isn't the file the message names.
+ */
+export function createFileHashCheck(
+    headerB64: string,
+    expectedHash: string,
+    parts: number,
+    chunkSize = FILE_STREAM_CHUNK,
+): FileHashCheck {
+    checkChunkSize(chunkSize);
+    const digest = streamDigest(streamHeader(headerB64, parts));
+    let read = 0;
+    let closed = false;
+
+    /** Closed until the step succeeds, as the decryptor is. */
+    const enter = (): void => {
+        if (closed) throw new Error('this file check is finished');
+        closed = true;
+    };
+
+    return {
+        push(part) {
+            enter();
+            if (read === parts) throw new Error('more parts than its message names');
+            if (!partFits(part.length, read, parts, chunkSize)) throw new Error('a file part has the wrong size');
+            digest.add(part);
+            read += 1;
+            closed = false;
+        },
+        final() {
+            enter();
+            if (read !== parts) throw new Error('file parts are missing');
+            if (digest.hex() !== expectedHash) throw new Error('file does not match the hash its message carries');
+        },
+    };
+}
+
+// ---------------------------------------------------------------------------------------------------
 // Identity backup
 
 interface BackupPayload {
@@ -589,9 +1291,6 @@ const LINK_QR_PREFIX = 'hushgard-link-v1';
 const LINK_CODE_LABEL = 'hushgard-identity-link-code-v1';
 const LINK_KEY_LABEL = 'hushgard-identity-link-key-v1';
 const LINK_KEY_HASH = /^[0-9a-f]{64}$/;
-/** Crockford base32: no I, L, O or U, so a code read off one screen and typed on another can't be misread. */
-const LINK_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const LINK_CODE_LENGTH = 16;
 const LINK_ID = /^[A-Za-z0-9-]{1,64}$/;
 
 /** The one-time key pair of a new device waiting for the identity. `seed` never leaves that device. */
@@ -602,15 +1301,7 @@ export interface IdentityLinkKeys {
 }
 
 export function generateIdentityLinkKeys(): IdentityLinkKeys {
-    const s = ensure();
-    const seed = s.randombytes_buf(s.crypto_kem_xwing_SEEDBYTES);
-    return { publicKey: b64(s.crypto_kem_xwing_seed_keypair(seed).publicKey), seed: b64(seed) };
-}
-
-function linkPublicKey(publicKeyB64: string): Uint8Array {
-    const raw = fromB64(publicKeyB64);
-    if (raw.length !== ensure().crypto_kem_xwing_PUBLICKEYBYTES) throw new Error('not an X-Wing public key');
-    return raw;
+    return oneTimeXwingKeys();
 }
 
 /**
@@ -618,19 +1309,7 @@ function linkPublicKey(publicKeyB64: string): Uint8Array {
  * hash, so whoever relays the key can't find another one with the same code.
  */
 export function identityLinkCode(publicKeyB64: string): string {
-    const digest = genhash(32, concat(utf8(LINK_CODE_LABEL), linkPublicKey(publicKeyB64)));
-    let code = '';
-    let buffer = 0;
-    let bits = 0;
-    for (const byte of digest) {
-        buffer = ((buffer << 8) | byte) & 0xfff;
-        bits += 8;
-        while (bits >= 5 && code.length < LINK_CODE_LENGTH) {
-            bits -= 5;
-            code += LINK_CODE_ALPHABET[(buffer >> bits) & 31];
-        }
-    }
-    return code;
+    return code16(genhash(32, concat(utf8(LINK_CODE_LABEL), xwingPublicKey(publicKeyB64))));
 }
 
 /** Does the code a person typed stand for this public key: case, spaces, hyphens and O / I / L forgiven. */
@@ -640,7 +1319,7 @@ export function matchesIdentityLinkCode(typed: string, publicKeyB64: string): bo
 }
 
 function linkKeyHash(publicKeyB64: string): string {
-    return ensure().to_hex(genhash(32, concat(utf8(LINK_KEY_LABEL), linkPublicKey(publicKeyB64))));
+    return ensure().to_hex(genhash(32, concat(utf8(LINK_KEY_LABEL), xwingPublicKey(publicKeyB64))));
 }
 
 /**
@@ -686,7 +1365,7 @@ function linkAd(linkId: string, userId: string): Uint8Array {
  */
 export function sealIdentityForLink(identity: Identity, linkId: string, publicKeyB64: string): string {
     return sealToXwing(
-        linkPublicKey(publicKeyB64),
+        xwingPublicKey(publicKeyB64),
         LINK_ENVELOPE,
         linkAd(linkId, identity.userId),
         identitySecrets(identity),
@@ -779,6 +1458,186 @@ export function verifyDeviceEndorsement(
         return false;
     }
     return verifyEd25519(endorsement.signature, text, identity.ed25519Pub);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Keyed service accounts: a bot or a bridge has no burakov account, so key transparency doesn't cover its key.
+// An org admin signs for it instead (PROTOCOL.md §12.3), or a node could serve a key of its own in its place.
+
+const SERVICE_ENDORSE_LABEL = 'hushgard-service-endorse-v1';
+const SERVICE_REVOKE_LABEL = 'hushgard-service-revoke-v1';
+
+export type ServiceKind = 'bot' | 'bridge';
+
+/** A service account as an admin vouches for it. */
+export interface ServiceAccount {
+    orgId: string;
+    serviceId: string;
+    kind: ServiceKind;
+    /** The name members see: a renamed service needs a new endorsement. */
+    name: string;
+    /** The service's own identity, made under `serviceId`. */
+    publicIdentity: PublicIdentity;
+}
+
+/** The one key of one service that a revocation retires. */
+export interface RevokedServiceKey {
+    orgId: string;
+    serviceId: string;
+    publicKeyId: string;
+}
+
+export interface ServiceEndorsement {
+    /** The admin who signed. */
+    by: string;
+    /** Their publicKeyId: which key signed. */
+    k: string;
+    /** ISO-8601. */
+    issuedAt: string;
+    s: string;
+}
+
+export interface ServiceRevocation {
+    by: string;
+    k: string;
+    /** ISO-8601. */
+    revokedAt: string;
+    s: string;
+}
+
+type AdminSigner = Pick<Identity, 'userId' | 'publicKeyId' | 'ed25519Priv'>;
+
+function assertServiceFields(parts: string[]): void {
+    if (parts.some((part) => !part || part.includes('|'))) throw new Error('not a service field');
+}
+
+/** The exact text an admin signs for a service; throws unless the service's identity is bound to its id and keys. */
+export function serviceEndorsementText(service: ServiceAccount, issuedAt: string): string {
+    const { orgId, serviceId, kind, name, publicIdentity: key } = service;
+    assertServiceFields([orgId, serviceId, issuedAt]);
+    if (kind !== 'bot' && kind !== 'bridge') throw new Error('not a service kind');
+    if (!name) throw new Error('a service has a name');
+    if (key.userId !== serviceId || !verifyIdentityBinding(key)) throw new Error("not the service's identity");
+    // Hashed, so a name may hold any character, the separator included.
+    const nameHash = ensure().to_hex(genhash(32, utf8(name)));
+    return `${SERVICE_ENDORSE_LABEL}|${orgId}|${kind}|${serviceId}|${nameHash}|${key.publicKeyId}|${key.ed25519Pub}|${key.xwingPub}|${issuedAt}`;
+}
+
+export function signServiceEndorsement(
+    admin: AdminSigner,
+    service: ServiceAccount,
+    issuedAt: string = new Date().toISOString(),
+): ServiceEndorsement {
+    const text = serviceEndorsementText(service, issuedAt);
+    return { by: admin.userId, k: admin.publicKeyId, issuedAt, s: signEd25519(text, admin.ed25519Priv) };
+}
+
+/** Is `signature` over `text` by exactly the admin key the record names. */
+function signedByAdmin(
+    record: { by: string; k: string; s: string },
+    text: () => string,
+    admin: PublicIdentity,
+): boolean {
+    if (admin.userId !== record.by || admin.publicKeyId !== record.k || !verifyIdentityBinding(admin)) return false;
+    let signed: string;
+    try {
+        signed = text();
+    } catch {
+        return false;
+    }
+    return verifyEd25519(record.s, signed, admin.ed25519Pub);
+}
+
+/**
+ * Did `admin` vouch for exactly this service and key. The caller has checked that `admin` is a current admin of
+ * `service.orgId` and that this is their published key (key transparency, not held as changed), and that no
+ * revocation of the key stands: a signature alone shows none of that.
+ */
+export function verifyServiceEndorsement(
+    endorsement: ServiceEndorsement,
+    service: ServiceAccount,
+    admin: PublicIdentity,
+): boolean {
+    return signedByAdmin(endorsement, () => serviceEndorsementText(service, endorsement.issuedAt), admin);
+}
+
+function serviceRevocationText(revoked: RevokedServiceKey, revokedAt: string): string {
+    const { orgId, serviceId, publicKeyId } = revoked;
+    assertServiceFields([orgId, serviceId, publicKeyId, revokedAt]);
+    return `${SERVICE_REVOKE_LABEL}|${orgId}|${serviceId}|${publicKeyId}|${revokedAt}`;
+}
+
+export function signServiceRevocation(
+    admin: AdminSigner,
+    revoked: RevokedServiceKey,
+    revokedAt: string = new Date().toISOString(),
+): ServiceRevocation {
+    const text = serviceRevocationText(revoked, revokedAt);
+    return { by: admin.userId, k: admin.publicKeyId, revokedAt, s: signEd25519(text, admin.ed25519Priv) };
+}
+
+export function verifyServiceRevocation(
+    revocation: ServiceRevocation,
+    revoked: RevokedServiceKey,
+    admin: PublicIdentity,
+): boolean {
+    return signedByAdmin(revocation, () => serviceRevocationText(revoked, revocation.revokedAt), admin);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Bot inbox: the server seals what a webhook sends before it stores it, and only members can open it
+
+const BOT_INBOX_LABEL = 'hushgard-bot-inbox-v1';
+const BOT_INBOX_ENVELOPE: EnvelopeKind = { version: 0x04, label: BOT_INBOX_LABEL, name: 'a bot inbox envelope' };
+
+/** The inbox key pair of one chat key version. */
+export interface BotInbox {
+    /** X-Wing public key, base64: published to the server. */
+    publicKey: string;
+    /** The X-Wing seed, base64: every member derives it from the room key, so it is never stored or sent. */
+    secretKey: string;
+}
+
+/** `<chatId>#<version>`, refusing what `keyScope` refuses. */
+function botInboxName(chatId: string, version: number): string {
+    keyScope('chat', chatId, version);
+    return `${chatId}#${version}`;
+}
+
+export function deriveBotInbox(roomKeyB64: string, chatId: string, version: number): BotInbox {
+    const s = ensure();
+    const seed = genhash(32, utf8(`${BOT_INBOX_LABEL}|${botInboxName(chatId, version)}`), key32(roomKeyB64));
+    return { publicKey: b64(s.crypto_kem_xwing_seed_keypair(seed).publicKey), secretKey: b64(seed) };
+}
+
+function botInboxAd(chatId: string, version: number, messageId: string, inboxPub: Uint8Array): Uint8Array {
+    const name = botInboxName(chatId, version);
+    return utf8(`${BOT_INBOX_LABEL}|${name}|${checkId(messageId)}|${hashHex(inboxPub)}`);
+}
+
+/** Seal one incoming text to a chat's inbox, for the message it is stored as. */
+export function sealToBotInbox(
+    text: string,
+    inboxPubB64: string,
+    chatId: string,
+    version: number,
+    messageId: string,
+): string {
+    const inboxPub = xwingPublicKey(inboxPubB64);
+    return sealToXwing(inboxPub, BOT_INBOX_ENVELOPE, botInboxAd(chatId, version, messageId, inboxPub), utf8(text));
+}
+
+/** Open a bot's text as a member (throws on another chat's, version's or message's envelope, or a damaged one). */
+export function openBotInbox(
+    envelopeB64: string,
+    roomKeyB64: string,
+    chatId: string,
+    version: number,
+    messageId: string,
+): string {
+    const inbox = deriveBotInbox(roomKeyB64, chatId, version);
+    const ad = botInboxAd(chatId, version, messageId, fromB64(inbox.publicKey));
+    return ensure().to_string(openFromXwing(envelopeB64, inbox.secretKey, BOT_INBOX_ENVELOPE, ad));
 }
 
 // ---------------------------------------------------------------------------------------------------

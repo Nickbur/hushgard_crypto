@@ -7,8 +7,11 @@ import {
     chainSerial,
     chainUserId,
     validateCertChain,
+    verifyMlsSender,
     verifyOrgIntermediate,
     type CertExpectation,
+    type SenderAnchors,
+    type SenderRefusal,
 } from './pki.js';
 
 /**
@@ -225,6 +228,157 @@ describe('verifyOrgIntermediate', () => {
         const rogue = await mintInter({ signingKey: (await keyPair()).privateKey });
         expect(await verifyOrgIntermediate(rogue.pem, root.pem, ORG)).toBe(false);
         expect(await verifyOrgIntermediate('not a pem', root.pem, ORG)).toBe(false);
+    });
+});
+
+describe('verifyMlsSender', () => {
+    const anchors = (over: Partial<SenderAnchors> = {}): SenderAnchors => ({
+        root: root.pem,
+        intermediateOf: (orgId) => (orgId === ORG ? inter.pem : null),
+        ...over,
+    });
+
+    /** `Decoded.sender` as the engine writes it for a certificated leaf. */
+    async function senderOf(l: Minted, i: Minted = inter, over: Record<string, unknown> = {}): Promise<string> {
+        return JSON.stringify({
+            index: 1,
+            sig_pub: await sigPubOf(l),
+            cert: Buffer.from(`${l.pem}\n${i.pem}`).toString('base64'),
+            credential_type: 'x509',
+            identity: '',
+            ...over,
+        });
+    }
+
+    async function refusal(json: string, author = 'user-42', over: Partial<SenderAnchors> = {}) {
+        const check = await verifyMlsSender(json, author, anchors(over));
+        return check.ok ? null : check.reason;
+    }
+
+    it('accepts the claimed author, with the pinned intermediate given at once or later', async () => {
+        const json = await senderOf(leaf);
+        expect(await verifyMlsSender(json, 'user-42', anchors())).toEqual({ ok: true });
+        expect(await refusal(json, 'user-42', { intermediateOf: async () => inter.pem })).toBeNull();
+    });
+
+    it('refuses a message put under another name', async () => {
+        for (const author of ['user-43', 'user-4', '']) {
+            expect(await refusal(await senderOf(leaf), author)).toBe<SenderRefusal>('wrong_author');
+        }
+    });
+
+    it('accepts a certificate that has run out since the message was sent', async () => {
+        const lapsed = await mintLeaf(inter, {
+            notBefore: new Date(Date.now() - 30 * DAY),
+            notAfter: new Date(Date.now() - 20 * DAY),
+        });
+        expect(await refusal(await senderOf(lapsed))).toBeNull();
+    });
+
+    it('allows a small clock difference on the start of a certificate, and asks to retry beyond it', async () => {
+        const startingIn = async (ms: number) =>
+            senderOf(await mintLeaf(inter, { notBefore: new Date(Date.now() + ms) }));
+        expect(await refusal(await startingIn(60_000))).toBeNull();
+        expect(await refusal(await startingIn(3_600_000))).toBe<SenderRefusal>('clock_or_validity');
+    });
+
+    it('asks to retry when the intermediate is outside its validity window', async () => {
+        for (const [from, to] of [
+            [-3, -2],
+            [2, 3],
+        ]) {
+            const i = await mintInter({
+                notBefore: new Date(Date.now() + from! * DAY),
+                notAfter: new Date(Date.now() + to! * DAY),
+            });
+            const json = await senderOf(await mintLeaf(i), i);
+            expect(await refusal(json, 'user-42', { intermediateOf: () => i.pem })).toBe<SenderRefusal>(
+                'clock_or_validity',
+            );
+        }
+    });
+
+    it('asks to retry when the root is outside its validity window', async () => {
+        const keys = await keyPair();
+        const oldRoot = await x509.X509CertificateGenerator.createSelfSigned({
+            serialNumber: '0d',
+            name: 'CN=Network Root',
+            notBefore: new Date(Date.now() - 3 * DAY),
+            notAfter: new Date(Date.now() - 2 * DAY),
+            signingAlgorithm: ALG,
+            keys,
+        });
+        const i = await mintInter({ signingKey: keys.privateKey });
+        const over = { root: oldRoot.toString('pem'), intermediateOf: () => i.pem };
+        const json = await senderOf(await mintLeaf(i), i);
+        expect(await refusal(json, 'user-42', over)).toBe<SenderRefusal>('clock_or_validity');
+        // Only time is retried: another author stays a definite no, whatever the clock says.
+        expect(await refusal(json, 'user-43', over)).toBe<SenderRefusal>('wrong_author');
+    });
+
+    it('rejects the promise on an anchor it cannot read, instead of judging the sender', async () => {
+        const json = await senderOf(leaf);
+        for (const over of [{ root: 'not a pem' }, { intermediateOf: () => 'not a pem' }]) {
+            await expect(verifyMlsSender(json, 'user-42', anchors(over))).rejects.toThrow();
+        }
+    });
+
+    it('refuses anything that is not an engine sender with a readable chain', async () => {
+        const sender = await senderOf(leaf);
+        const fields = JSON.parse(sender) as Record<string, unknown>;
+        const garbled = '-----BEGIN CERTIFICATE-----\nnot a cert\n-----END CERTIFICATE-----';
+        for (const json of [
+            'not json',
+            'null',
+            JSON.stringify({ ...fields, cert: undefined }),
+            JSON.stringify({ ...fields, sig_pub: 7 }),
+            JSON.stringify({ ...fields, credential_type: undefined }),
+            JSON.stringify({ ...fields, cert: '!!!' }),
+            JSON.stringify({ ...fields, cert: Buffer.from(garbled + garbled).toString('base64') }),
+            JSON.stringify({ ...fields, cert: Buffer.from(leaf.pem).toString('base64') }),
+        ]) {
+            expect(await refusal(json)).toBe<SenderRefusal>('malformed');
+        }
+    });
+
+    it('refuses a Basic credential, whatever name it gives itself', async () => {
+        const basic = await senderOf(leaf, inter, { credential_type: 'basic', cert: '', identity: 'dXNlci00Mg==' });
+        expect(await refusal(basic)).toBe<SenderRefusal>('not_x509');
+    });
+
+    it('refuses an organization no intermediate is pinned for', async () => {
+        expect(await refusal(await senderOf(leaf), 'user-42', { intermediateOf: () => null })).toBe<SenderRefusal>(
+            'no_pinned_intermediate',
+        );
+    });
+
+    it('refuses a chain that does not lead through the pinned intermediate to the root', async () => {
+        const second = await mintInter();
+        const nameless = await mintLeaf(inter, { subject: 'CN=user-42' });
+        const forged = await mintLeaf(inter, { signingKey: (await keyPair()).privateKey });
+        const rogue = await mintInter({ signingKey: (await keyPair()).privateKey });
+        const misissued = await mintInter({ issuer: 'CN=Some Other CA' });
+        const cases: [string, Partial<SenderAnchors>][] = [
+            [await senderOf(await mintLeaf(second), second), {}],
+            [await senderOf(nameless), {}],
+            [await senderOf(forged), {}],
+            [await senderOf(await mintLeaf(rogue), rogue), { intermediateOf: () => rogue.pem }],
+            [await senderOf(await mintLeaf(misissued), misissued), { intermediateOf: () => misissued.pem }],
+        ];
+        for (const [json, over] of cases) {
+            expect(await refusal(json, 'user-42', over)).toBe<SenderRefusal>('untrusted_chain');
+        }
+    });
+
+    it('refuses a certificate carried next to another signature key', async () => {
+        for (const sig_pub of [await sigPubOf(await mintLeaf(inter)), '', 'not base64!']) {
+            expect(await refusal(await senderOf(leaf, inter, { sig_pub }))).toBe<SenderRefusal>('key_mismatch');
+        }
+    });
+
+    it('passes a failed intermediate lookup on instead of turning it into a verdict', async () => {
+        const unreachable = anchors({ intermediateOf: () => Promise.reject(new Error('offline')) });
+        await expect(verifyMlsSender(await senderOf(leaf), 'user-42', unreachable)).rejects.toThrow('offline');
     });
 });
 

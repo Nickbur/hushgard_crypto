@@ -207,7 +207,8 @@ describe('key versions', () => {
     it('refuses versions and ids that would make an ambiguous scope', () => {
         for (const version of [0, -1, 1.5, Number.NaN, 1_000_000_000])
             expect(() => keyScope('chat', 'c1', version)).toThrow();
-        for (const id of ['', 'c#1', 'c|1']) expect(() => keyScope('chat', id, 1)).toThrow('not a chat or topic id');
+        for (const id of ['', 'c#1', 'c|1'])
+            expect(() => keyScope('chat', id, 1)).toThrow('not a chat, topic or call id');
     });
 
     it('treats any other scope as unversioned', () => {
