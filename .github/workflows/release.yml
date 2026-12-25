@@ -1,6 +1,6 @@
 # A tag `vX.Y.Z` publishes @nickbur/hushgard-crypto to npm with provenance.
-# The tag must match package.json, and the MLS engine tagged with the version
-# named in peerDependencies must already exist: `npm run build` tests against it.
+# The tag must match package.json, and the MLS engine the build tests against
+# (devDependencies) must be the published version named in peerDependencies.
 #
 # The build job runs third-party build tools and gets no secrets. Only the
 # publish job holds NPM_TOKEN (`release` environment) and may request the OIDC
@@ -14,68 +14,41 @@ on:
 permissions:
     contents: read
 
-env:
-    RUST_VERSION: 1.100.1
-    WASM_PACK_VERSION: 0.15.1
-
 jobs:
     build:
         name: Build and pack
         runs-on: ubuntu-latest
         steps:
-            # Side by side, because package.json takes the engine from ../hushgard_mls/pkg.
             - uses: actions/checkout@v7
               with:
-                  path: hushgard_crypto
                   persist-credentials: false
-
-            - name: The tag matches package.json
-              id: versions
-              working-directory: hushgard_crypto
-              run: |
-                  version=$(node -p "require('./package.json').version")
-                  if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-                      echo "FAIL: tag $GITHUB_REF_NAME, package.json $version"
-                      exit 1
-                  fi
-                  echo "mls=$(node -p "require('./package.json').peerDependencies['@nickbur/hushgard-mls']")" >> "$GITHUB_OUTPUT"
-
-            - uses: actions/checkout@v7
-              with:
-                  repository: Nickbur/hushgard_mls
-                  ref: v${{ steps.versions.outputs.mls }}
-                  path: hushgard_mls
-                  persist-credentials: false
-
-            - name: Rust
-              run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-
-            - uses: Swatinem/rust-cache@v2
-              with:
-                  workspaces: hushgard_mls
-
-            - name: wasm-pack
-              run: cargo install wasm-pack --version "$WASM_PACK_VERSION" --locked
 
             - uses: actions/setup-node@v7
               with:
                   node-version: 24
 
-            - name: MLS engine
-              working-directory: hushgard_crypto
-              run: node scripts/prepare-local-deps.cjs
+            - name: The tag matches package.json and the engine is the published peer version
+              run: |
+                  version=$(node -p "require('./package.json').version")
+                  peer=$(node -p "require('./package.json').peerDependencies['@nickbur/hushgard-mls']")
+                  dev=$(node -p "require('./package.json').devDependencies['@nickbur/hushgard-mls']")
+                  if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+                      echo "FAIL: tag $GITHUB_REF_NAME, package.json $version"
+                      exit 1
+                  fi
+                  if [ "$dev" != "$peer" ]; then
+                      echo "FAIL: the build tests against @nickbur/hushgard-mls $dev, peerDependencies name $peer"
+                      exit 1
+                  fi
 
             # No lockfile in the repository, so `npm install`, never `npm ci`.
             - name: Node tools
-              working-directory: hushgard_crypto
               run: npm install
 
             - name: Build
-              working-directory: hushgard_crypto
               run: npm run build
 
             - name: Pack
-              working-directory: hushgard_crypto
               run: |
                   mkdir -p "$RUNNER_TEMP/package"
                   npm pack --pack-destination "$RUNNER_TEMP/package"

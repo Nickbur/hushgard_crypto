@@ -49,7 +49,7 @@
     "scripts": {
         "fix": "prettier --write --log-level warn . && eslint . --fix",
         "build": "prettier --check . && eslint . && node scripts/unslop-check.mjs && tsc -p tsconfig.json && vitest run && shx rm -rf dist && tsc -p tsconfig.build.json",
-        "re-install-deps": "npm cache clean --force && shx rm -rf node_modules dist package-lock.json && node scripts/prepare-local-deps.cjs && npm install",
+        "re-install-deps": "npm cache clean --force && shx rm -rf node_modules dist package-lock.json && npm install",
         "prepare": "husky || exit 0"
     },
     "dependencies": {
@@ -67,7 +67,7 @@
     },
     "devDependencies": {
         "@eslint/js": "10.0.1",
-        "@nickbur/hushgard-mls": "file:../hushgard_mls/pkg",
+        "@nickbur/hushgard-mls": "1.0.0",
         "@types/libsodium-wrappers-sumo": "0.8.2",
         "@types/node": "24.19.5",
         "@vitest/coverage-v8": "5.1.2",

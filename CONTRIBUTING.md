@@ -26,7 +26,7 @@ This repository is open source under the [GNU AGPL-3.0](LICENSE).
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/)
     (`type(scope): subject`), and a hook checks them.
 
-The `./mls` entry needs the `hushgard_mls` engine next to this repository until it is published to
-npm: `npm run re-install-deps` builds it (Rust must be installed).
+The `./mls` entry is tested against `@nickbur/hushgard-mls` from npm, at the version named in
+`peerDependencies`. A change that needs a new engine waits for its release.
 
 I review every change to cryptographic code with extra care, so a review can take a while.
