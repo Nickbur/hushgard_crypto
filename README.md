@@ -111,18 +111,16 @@ The `/mls` entry also needs the engine, at exactly this version:
 npm install @nickbur/hushgard-mls@1.0.0
 ```
 
-To build from source, you need Node.js 24.16 or newer and [Rust](https://rustup.rs) for the MLS engine:
+To build from source, you need Node.js 24.16 or newer. The tests take the MLS engine from npm.
 
 ```bash
-git clone https://github.com/Nickbur/hushgard_mls.git
 git clone https://github.com/Nickbur/hushgard_crypto.git
 cd hushgard_crypto
-node scripts/prepare-local-deps.cjs
 npm install
 npm run build
 ```
 
-`prepare-local-deps.cjs` compiles the MLS engine to WebAssembly and installs the wasm32 target and wasm-pack if they're missing. `npm run build` writes the compiled library to `dist/`.
+`npm run build` writes the compiled library to `dist/`.
 
 ## Development
 
@@ -132,7 +130,7 @@ Bug reports go to [GitHub issues](https://github.com/Nickbur/hushgard_crypto/iss
 
 ## Releasing
 
-I release by tagging a commit `vX.Y.Z`. The [release workflow](.github/workflows/release.yml) stops unless the tag matches the version in `package.json`. It builds the MLS engine from the [hushgard_mls](https://github.com/Nickbur/hushgard_mls) tag named in `peerDependencies`, so that tag comes first, then runs the whole `npm run build` and publishes to npm. The package carries [provenance](https://docs.npmjs.com/generating-provenance-statements), which links it to the commit and the workflow run that built it: `npm audit signatures` checks it in your project.
+I release by tagging a commit `vX.Y.Z`. The [release workflow](.github/workflows/release.yml) stops unless the tag matches the version in `package.json`. It also stops unless the tests run against the [hushgard_mls](https://github.com/Nickbur/hushgard_mls) release named in `peerDependencies`, so that release comes first. Then it runs the whole `npm run build` and publishes to npm. The package carries [provenance](https://docs.npmjs.com/generating-provenance-statements), which links it to the commit and the workflow run that built it: `npm audit signatures` checks it in your project.
 
 ## License
 
